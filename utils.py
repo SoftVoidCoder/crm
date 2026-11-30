@@ -45,7 +45,11 @@ APP_SECRET = os.getenv("KORDA_APP_SECRET", "")
 logger = get_logger("utils")
 
 
-def hash_password(password: str, iterations: int = 310000) -> str:
+# shortcut: 100k rounds (~1 s on the 2-core VPS) instead of OWASP's 600k; raise when the server gets a faster CPU.
+PASSWORD_HASH_ITERATIONS = 100000
+
+
+def hash_password(password: str, iterations: int = PASSWORD_HASH_ITERATIONS) -> str:
     salt = secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", (password or "").encode("utf-8"), salt, iterations)
     return "pbkdf2_sha256${}${}${}".format(
@@ -73,6 +77,11 @@ def verify_password(password: str, password_hash: str) -> bool:
         return hmac.compare_digest(candidate, digest)
     except Exception:
         return False
+
+
+def password_needs_rehash(password_hash: str) -> bool:
+    parts = (password_hash or "").split("$")
+    return len(parts) != 4 or parts[1] != str(PASSWORD_HASH_ITERATIONS)
 
 
 def generate_temporary_password(length: int = 12) -> str:

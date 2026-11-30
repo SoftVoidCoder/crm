@@ -70,6 +70,7 @@ from utils import (
     DEPT_EMAILS,
     hash_password,
     verify_password,
+    password_needs_rehash,
     generate_temporary_password,
     normalize_email,
     is_valid_email,
@@ -429,8 +430,17 @@ def _autobind_korda_mailbox(user, password: str):
     threading.Thread(target=bind, daemon=True).start()
 
 
+def _rehash_password(email: str, password: str):
+    conn = get_connection()
+    try:
+        conn.execute("UPDATE users SET password=? WHERE email=?", (hash_password(password), email))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 @router.post("/api/login")
-def login(data: AuthData, request: Request):
+def login(data: AuthData, request: Request, bg_tasks: BackgroundTasks):
     ip_address, user_agent = _request_meta(request)
     identifier_raw = (data.email or "").strip()
     identifier_email = normalize_email(identifier_raw)
@@ -445,21 +455,25 @@ def login(data: AuthData, request: Request):
     c.execute("SELECT * FROM users WHERE LOWER(email)=? OR LOWER(COALESCE(username, ''))=?", (identifier_email, identifier_login))
     user = c.fetchone()
     conn.close()
-    if user and data.password and not verify_password(data.password, user["password"]) and user.get("status") == "approved":
+    # PBKDF2 takes ~1 s on this VPS CPU: check the password once and reuse the result.
+    password_ok = bool(user) and verify_password(data.password, user["password"])
+    if user and data.password and not password_ok and user.get("status") == "approved":
         # Company accounts log in with their mailbox password: if it changed on the mail server, accept and remember it.
         from routers.communications import KORDA_MAIL_DOMAIN, bind_korda_mailbox, verify_korda_mailbox
         if str(user.get("email", "")).lower().endswith(f"@{KORDA_MAIL_DOMAIN}") and verify_korda_mailbox(user["email"], data.password) == "":
             conn = get_connection(); conn.execute("UPDATE users SET password=? WHERE email=?", (hash_password(data.password), user["email"])); conn.commit(); conn.close()
             bind_korda_mailbox({"email": user["email"], "name": user.get("name", "")}, data.password)
-            user = dict(user); user["password"] = hash_password(data.password)
-    if not user or not verify_password(data.password, user["password"]):
+            user = dict(user); password_ok = True
+    if not password_ok:
         audit_log("login_failed", actor_email=identifier_email, entity_type="user", entity_id=identifier_raw, ip_address=ip_address, user_agent=user_agent)
-        return {"error": "Ошибка входа"}
+        return {"error": "Неверный логин или пароль."}
     if int(user["two_factor_enabled"] or 0) == 1 and (user["two_factor_secret"] or "").strip():
         if not _verify_totp(user["two_factor_secret"], data.otp_code):
             audit_log("login_2fa_required", actor_email=user.get("email", ""), entity_type="user", entity_id=user.get("email", ""), ip_address=ip_address, user_agent=user_agent)
             return {"two_factor_required": True, "error": "Введите код 2FA"}
     _autobind_korda_mailbox(user, data.password)
+    if password_needs_rehash(user["password"]):
+        bg_tasks.add_task(_rehash_password, user["email"], data.password)
     clear_auth_attempts("login_email", identifier_login or identifier_email)
     clear_auth_attempts("login_ip", ip_address)
     payload = dict(user)

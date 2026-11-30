@@ -81,27 +81,41 @@ function connectWebSocket() {
 }
 
 async function login() {
-    const email = document.getElementById('loginEmail').value;
+    const email = document.getElementById('loginEmail').value.trim();
     const password = document.getElementById('loginPassword').value;
     const otpField = document.getElementById('loginOtpCode');
     const otpWrap = document.getElementById('loginOtpWrap');
     const otpHint = document.getElementById('loginOtpHint');
     const errorBox = document.getElementById('loginError');
+    const btn = document.getElementById('loginButton');
+    if (btn && btn.disabled) return;
     if (errorBox) errorBox.innerText = '';
+    if (!email || !password) {
+        if (errorBox) errorBox.innerText = 'Введите логин или почту и пароль.';
+        return;
+    }
+    if (btn) { btn.disabled = true; btn.innerText = 'Входим...'; }
     const res = await apiCall('/login', 'POST', { email, password, otp_code: otpField?.value || '' });
-    if (res && res.error) {
-        if (errorBox) errorBox.innerText = res.error;
-        if (res.two_factor_required) {
+    if (!res || res.error) {
+        if (btn) { btn.disabled = false; btn.innerText = 'Войти'; }
+        const message = res?.message || res?.error || 'Не удалось войти. Попробуйте ещё раз.';
+        if (errorBox) errorBox.innerText = message;
+        if (res?.two_factor_required) {
             if (otpWrap) otpWrap.style.display = 'block';
             if (otpHint) otpHint.style.display = 'block';
+            otpField?.focus();
         }
         return;
     }
-    if (otpWrap) otpWrap.style.display = 'none';
-    if (otpHint) otpHint.style.display = 'none';
-    if (errorBox) errorBox.innerText = '';
     currentUser = res;
-    window.location.href = currentUser && currentUser.status === 'approved' ? '/app' + (/^#cr=\d+$/.test(location.hash) ? location.hash : '') : '/static/login.html' + (/^#cr=\d+$/.test(location.hash) ? location.hash : '');
+    const hash = /^#cr=\d+$/.test(location.hash) ? location.hash : '';
+    if (currentUser.status === 'approved') {
+        window.location.href = '/app' + hash;
+        return;
+    }
+    if (btn) { btn.disabled = false; btn.innerText = 'Войти'; }
+    document.getElementById('loginFormCard').style.display = 'none';
+    document.getElementById('pendingCard').style.display = 'block';
 }
 
 document.addEventListener('DOMContentLoaded', () => {

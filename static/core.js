@@ -455,6 +455,8 @@ function validateUnifiedField(input) {
     if (!value) return null;
     const text = unifiedFieldText(input);
     const type = String(input.type || '').toLowerCase();
+    // Login/registration fields: a login like «Admin» is valid and the password hint mentions «почта».
+    if (type === 'password' || /username|password/.test(input.autocomplete || '')) return null;
 
     if (type === 'email' || /\bemail\b|почт/.test(text)) {
         return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) ? null : { tone: 'error', message: 'Email нужен в формате name@company.ru.' };
