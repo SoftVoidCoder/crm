@@ -332,9 +332,11 @@ def register(data: AuthData, bg_tasks: BackgroundTasks, request: Request):
     name = (data.name or "").strip()
     password = data.password or ""
 
-    if _is_rate_limited("register_ip", ip_address, 5, 3600):
-        return {"error": "Слишком много заявок. Попробуйте позже"}
+    # The whole office shares one IP: limit attempts per mailbox, keep a loose per-IP cap against floods.
+    if _is_rate_limited("register_ip", ip_address, 30, 3600) or _is_rate_limited("register_email", email, 7, 600):
+        return {"error": "Слишком много попыток регистрации. Подождите 10 минут и попробуйте снова."}
     record_auth_attempt("register_ip", ip_address, 0)
+    record_auth_attempt("register_email", email, 0)
 
     if not email or not password or not name:
         return {"error": "Заполните ФИО, корпоративную почту и пароль от неё"}
@@ -445,8 +447,8 @@ def login(data: AuthData, request: Request, bg_tasks: BackgroundTasks):
     identifier_raw = (data.email or "").strip()
     identifier_email = normalize_email(identifier_raw)
     identifier_login = identifier_raw.lower()
-    if _is_rate_limited("login_ip", ip_address, 15, 600) or _is_rate_limited("login_email", identifier_login or identifier_email, 7, 600):
-        return {"error": "Слишком много попыток входа. Попробуйте через 10 минут"}
+    if _is_rate_limited("login_ip", ip_address, 60, 600) or _is_rate_limited("login_email", identifier_login or identifier_email, 7, 600):
+        return {"error": "Слишком много попыток входа. Подождите 10 минут и попробуйте снова."}
 
     record_auth_attempt("login_ip", ip_address, 0)
     record_auth_attempt("login_email", identifier_login or identifier_email, 0)
@@ -466,7 +468,7 @@ def login(data: AuthData, request: Request, bg_tasks: BackgroundTasks):
             user = dict(user); password_ok = True
     if not password_ok:
         audit_log("login_failed", actor_email=identifier_email, entity_type="user", entity_id=identifier_raw, ip_address=ip_address, user_agent=user_agent)
-        return {"error": "Неверный логин или пароль."}
+        return {"error": "Неверный логин или пароль. Если вы ещё не зарегистрированы — нажмите «Зарегистрироваться»."}
     if int(user["two_factor_enabled"] or 0) == 1 and (user["two_factor_secret"] or "").strip():
         if not _verify_totp(user["two_factor_secret"], data.otp_code):
             audit_log("login_2fa_required", actor_email=user.get("email", ""), entity_type="user", entity_id=user.get("email", ""), ip_address=ip_address, user_agent=user_agent)
