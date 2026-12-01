@@ -8,7 +8,7 @@ import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from fastapi import APIRouter, Body, File, Request, UploadFile
+from fastapi import APIRouter, Body, File, Form, Request, UploadFile
 
 from database import get_connection, audit_log, create_notification
 from permissions import DIRECTOR_ROLE, require_approved_user, has_permission
@@ -35,7 +35,9 @@ CONTRACT_INT_FIELDS = {
     "signed", "on_counterparty_review",
 }
 CONTRACT_REAL_FIELDS = {"amount", "vat_rate", "vat_amount"}
-COUNTERPARTY_FIELDS = {"name", "short_name", "inn", "kpp", "ogrn", "legal_address", "director", "phone", "email", "status", "note"}
+COUNTERPARTY_FIELDS = {"name", "short_name", "inn", "kpp", "ogrn", "legal_address", "director", "phone", "email", "status", "note", "legal_form", "country", "passport"}
+# ЮЛ РФ, ИП, физлицо, иностранная компания: INN length differs, foreign companies have none.
+LEGAL_FORMS = {"ul": 10, "ip": 12, "fl": 12, "foreign": 0}
 APPROVAL_STATUSES = {"pending", "approved", "approved_with_notes", "rejected"}
 CONTRACT_STATUSES = {"draft", "approval", "active", "executed", "terminated", "archive"}
 KINDS = {"other", "expense", "income"}
@@ -572,6 +574,8 @@ def create_doc_type(request: Request, payload: dict = Body(...)):
     conn = get_connection()
     try:
         c = conn.cursor()
+        if c.execute("SELECT 1 FROM cr_doc_types WHERE LOWER(name)=LOWER(?) AND counterparty_id=?", (values[0], values[6])).fetchone():
+            return {"error": "duplicate", "message": "Такой тип документа уже есть. Выбери его в таблице и нажми «Сохранить»."}
         c.execute(
             "INSERT INTO cr_doc_types (name, prefix, counter, digits, postfix, add_year, counterparty_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (*values, now, now),
@@ -709,8 +713,8 @@ def list_contracts(
             params.append(_date(date_to))
     files_needle = _text(files_q, 200).lower()
     if files_needle:
-        where.append("k.id IN (SELECT contract_id FROM cr_contract_files WHERE LOWER(filename) LIKE ? OR LOWER(content_text) LIKE ?)")
-        params.extend([f"%{files_needle}%"] * 2)
+        where.append("k.id IN (SELECT contract_id FROM cr_contract_files WHERE LOWER(filename) LIKE ? OR LOWER(title) LIKE ? OR LOWER(content_text) LIKE ?)")
+        params.extend([f"%{files_needle}%"] * 3)
     conn = get_connection(row_factory=True)
     try:
         c = conn.cursor()
@@ -840,7 +844,7 @@ def get_contract(contract_id: int, request: Request):
         contract["parties"] = _rows(c)
         c.execute("SELECT * FROM cr_approvals WHERE contract_id=? ORDER BY id", (contract_id,))
         contract["approvals"] = _rows(c)
-        c.execute("SELECT id, contract_id, filename, file_url, size_bytes, uploaded_by, created_at FROM cr_contract_files WHERE contract_id=? ORDER BY id DESC", (contract_id,))
+        c.execute("SELECT id, contract_id, title, section, filename, file_url, size_bytes, uploaded_by, created_at FROM cr_contract_files WHERE contract_id=? ORDER BY id DESC", (contract_id,))
         contract["files"] = _rows(c)
         c.execute("SELECT id, section, data_json, created_by, created_at FROM cr_items WHERE contract_id=? ORDER BY id", (contract_id,))
         items: dict[str, list] = {section: [] for section in ITEM_SECTIONS}
@@ -1281,7 +1285,7 @@ def _extract_file_text(path: str, filename: str) -> str:
 
 
 @router.post("/api/cr/contracts/{contract_id}/files")
-async def upload_contract_file(contract_id: int, request: Request, file: UploadFile = File(...)):
+async def upload_contract_file(contract_id: int, request: Request, file: UploadFile = File(...), title: str = Form(""), section: str = Form("files")):
     actor, error = _edit_guard(request, contract_id=contract_id)
     if error:
         return error
@@ -1303,8 +1307,8 @@ async def upload_contract_file(contract_id: int, request: Request, file: UploadF
     try:
         c = conn.cursor()
         c.execute(
-            "INSERT INTO cr_contract_files (contract_id, filename, file_url, size_bytes, uploaded_by, created_at, content_text) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (contract_id, original, f"/uploads/contract_registry/{contract_id}/{stored}", len(data), actor.get("name") or actor.get("email", ""), int(time.time()), content_text),
+            "INSERT INTO cr_contract_files (contract_id, title, section, filename, file_url, size_bytes, uploaded_by, created_at, content_text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (contract_id, _text(title, 300), "specs" if section == "specs" else "files", original, f"/uploads/contract_registry/{contract_id}/{stored}", len(data), actor.get("name") or actor.get("email", ""), int(time.time()), content_text),
         )
         file_id = c.lastrowid
         conn.commit()
@@ -1338,7 +1342,24 @@ def _counterparty_values(payload: dict) -> dict:
     values = {key: _text(payload.get(key), 1000) for key in COUNTERPARTY_FIELDS}
     values["inn"] = re.sub(r"\D+", "", values["inn"])[:12]
     values["is_own"] = 1 if _int(payload.get("is_own")) else 0
+    if values["legal_form"] not in LEGAL_FORMS:
+        values["legal_form"] = "ul"
+    if values["legal_form"] == "foreign":
+        values["inn"] = ""
+    elif values["legal_form"] != "ul":
+        values["kpp"] = ""
     return values
+
+
+def _counterparty_error(values: dict) -> dict | None:
+    if not values["name"]:
+        return {"error": "name_required", "message": "Укажи наименование или ФИО контрагента."}
+    need = LEGAL_FORMS[values["legal_form"]]
+    if values["inn"] and len(values["inn"]) not in (10, 12):
+        return {"error": "inn_invalid", "message": "ИНН должен содержать 10 или 12 цифр."}
+    if values["inn"] and need and len(values["inn"]) != need:
+        return {"error": "inn_invalid", "message": f"ИНН {'организации' if need == 10 else 'ИП и физлица'} — {need} цифр."}
+    return None
 
 
 @router.get("/api/cr/counterparties")
@@ -1400,18 +1421,18 @@ def create_counterparty(request: Request, payload: dict = Body(...)):
     if not actor:
         return {"error": "forbidden"}
     values = _counterparty_values(payload)
-    if not values["name"]:
-        return {"error": "name_required", "message": "Укажи наименование контрагента."}
-    if values["inn"] and len(values["inn"]) not in (10, 12):
-        return {"error": "inn_invalid", "message": "ИНН должен содержать 10 или 12 цифр."}
+    error = _counterparty_error(values)
+    if error:
+        return error
     now = int(time.time())
     conn = get_connection(row_factory=True)
     try:
         c = conn.cursor()
         if values["inn"]:
-            existing = c.execute("SELECT id FROM cr_counterparties WHERE inn=? AND kpp=?", (values["inn"], values["kpp"])).fetchone()
+            # Same INN is a duplicate unless both sides name different KPPs (branches of one company).
+            existing = c.execute("SELECT id FROM cr_counterparties WHERE inn=? AND (kpp=? OR COALESCE(kpp, '')='' OR ?='')", (values["inn"], values["kpp"], values["kpp"])).fetchone()
             if existing:
-                return {"error": "duplicate", "message": "Контрагент с таким ИНН и КПП уже есть.", "id": existing["id"]}
+                return {"error": "duplicate", "message": "Такой контрагент уже есть в справочнике (тот же ИНН и КПП).", "id": existing["id"]}
         values.update(created_by=actor.get("email", ""), created_at=now, updated_at=now)
         c.execute(f"INSERT INTO cr_counterparties ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})", tuple(values.values()))
         counterparty_id = c.lastrowid
@@ -1426,10 +1447,9 @@ def update_counterparty(counterparty_id: int, request: Request, payload: dict = 
     if not _actor(request, "update"):
         return {"error": "forbidden"}
     values = _counterparty_values(payload)
-    if not values["name"]:
-        return {"error": "name_required", "message": "Укажи наименование контрагента."}
-    if values["inn"] and len(values["inn"]) not in (10, 12):
-        return {"error": "inn_invalid", "message": "ИНН должен содержать 10 или 12 цифр."}
+    error = _counterparty_error(values)
+    if error:
+        return error
     values["updated_at"] = int(time.time())
     conn = get_connection()
     try:

@@ -39,7 +39,8 @@
 .cr-table th { position: sticky; top: 0; z-index: 1; background: var(--surface-muted); text-align: left; font-weight: 600; color: var(--secondary); padding: 7px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
 .cr-table td { padding: 6px 8px !important; border-bottom: 1px solid var(--border) !important; vertical-align: top; font-size: 12.5px !important; }
 .cr-table td { white-space: nowrap; }
-.cr-table td.cr-wrap { white-space: normal; min-width: 180px !important; max-width: 320px; }
+.cr-table td.cr-wrap { white-space: pre-line; overflow-wrap: anywhere; min-width: 180px !important; max-width: 320px; }
+.cr-comment-input { min-height: 180px; resize: vertical; font-size: 15px; line-height: 1.45; }
 .cr-table tbody tr { cursor: default; }
 .cr-table tbody tr:hover td { background: #f3f9f8 !important; }
 .cr-num { text-align: right !important; white-space: nowrap; }

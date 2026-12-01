@@ -108,3 +108,13 @@ class ReminderTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_counterparty_legal_forms():
+    from routers.contract_registry import _counterparty_error, _counterparty_values
+    ip = _counterparty_values({"legal_form": "ip", "name": "Иванов Иван", "inn": "123456789012", "kpp": "123"})
+    assert ip["kpp"] == "" and _counterparty_error(ip) is None
+    assert _counterparty_error(_counterparty_values({"legal_form": "ip", "name": "ИП", "inn": "1234567890"}))
+    foreign = _counterparty_values({"legal_form": "foreign", "name": "Acme GmbH", "inn": "999"})
+    assert foreign["inn"] == "" and _counterparty_error(foreign) is None
+    assert _counterparty_values({"legal_form": "bogus", "name": "x"})["legal_form"] == "ul"

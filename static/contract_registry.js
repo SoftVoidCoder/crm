@@ -156,6 +156,18 @@ function crPromptName(title, initial = '') {
     });
 }
 
+function crPromptText(title, initial = '') {
+    return new Promise(resolve => {
+        const modal = crModal(title, `<textarea class="cr-input cr-comment-input" id="crPromptText" rows="8" maxlength="2000" placeholder="Напиши комментарий. Enter — новая строка.">${crEsc(initial)}</textarea>`,
+            `<button class="btn-secondary" type="button" data-act="cancel">Отмена</button><button class="btn-primary" type="button" data-act="ok">Сохранить</button>`, { wide: true });
+        const input = modal.querySelector('#crPromptText');
+        const finish = value => { modal.closeModal(); resolve(value); };
+        modal.querySelector('[data-act="cancel"]').onclick = () => finish(null);
+        modal.querySelector('[data-act="ok"]').onclick = () => finish(input.value.trim());
+        input.focus();
+    });
+}
+
 function crChoose(title, label, options) {
     return new Promise(resolve => {
         const modal = crModal(title, `<label class="cr-form-label">${crEsc(label)}<select class="cr-input" id="crChooseSelect">${options.map(([v, t]) => `<option value="${crEsc(v)}">${crEsc(t)}</option>`).join('')}</select></label>`,
@@ -552,8 +564,8 @@ function crFormatNumber(type, seq) {
     return `${type.prefix || ''}${core}${type.postfix || ''}${Number(type.add_year) ? new Date().getFullYear() : ''}`;
 }
 
-function crCounterpartyOptions(selectedId, emptyLabel = '— не выбран —') {
-    return `<option value="0">${emptyLabel}</option>` + crState.counterparties.map(p =>
+function crCounterpartyOptions(selectedId, emptyLabel = '— не выбран —', ownOnly = false) {
+    return `<option value="0">${emptyLabel}</option>` + crState.counterparties.filter(p => !ownOnly || Number(p.is_own)).map(p =>
         `<option value="${p.id}" ${Number(selectedId) === Number(p.id) ? 'selected' : ''}>${crEsc(p.short_name || p.name)}${p.inn ? ` · ИНН ${crEsc(p.inn)}` : ''}</option>`).join('');
 }
 
@@ -564,31 +576,34 @@ async function crOpenDocTypes(onPick = null) {
     await Promise.all([crLoadDocTypes(), crLoadCounterparties()]);
     let editingId = 0;
     const modal = crModal('Типы документов', `
+        <p class="cr-hint">Тип документа задаёт автонумерацию: каждый новый договор этого типа сам получает следующий порядковый номер (1, 2, 3…).
+        Выбери тип в таблице, чтобы изменить его, или заполни форму и нажми «Сохранить», чтобы добавить новый.</p>
         <div class="cr-form-grid cr-form-grid--types">
-            <label class="cr-span-4">Наименование<input class="cr-input" id="crTypeName" placeholder="Например: ЕТС КОРДА (договор продажи товара)"></label>
-            <label>Префикс<input class="cr-input" id="crTypePrefix" placeholder="ДПТ-"></label>
-            <label>№ п/п (текущий)<input class="cr-input" id="crTypeCounter" type="number" min="0" value="0"></label>
-            <label>Разрядность<input class="cr-input" id="crTypeDigits" type="number" min="0" max="12" value="0"></label>
-            <label>Постпрефикс<input class="cr-input" id="crTypePostfix" placeholder="/П-"></label>
-            <label class="cr-span-3">Наша организация / категория<select class="cr-input" id="crTypeCounterparty"></select></label>
-            <label class="cr-check"><input type="checkbox" id="crTypeYear"> Добавлять год</label>
-            <div class="cr-span-4 cr-type-preview">Следующий номер: <strong id="crTypePreview">—</strong></div>
+            <label class="cr-span-2">Наша организация
+                <span class="cr-input-row"><select class="cr-input" id="crTypeCounterparty"></select><button class="btn-secondary" type="button" data-act="add-own">+ Добавить</button></span>
+            </label>
+            <label class="cr-span-2">Наименование типа<input class="cr-input" id="crTypeName" placeholder="Например: Договор поставки"></label>
+            <label>Префикс — буквы перед номером<input class="cr-input" id="crTypePrefix" placeholder="ДП-"></label>
+            <label>Последний выданный номер<input class="cr-input" id="crTypeCounter" type="number" min="0" value="0"></label>
+            <label>Цифр в номере<input class="cr-input" id="crTypeDigits" type="number" min="0" max="12" value="4" title="Номер дополняется нулями слева: 4 цифры → 0001"></label>
+            <label>После номера<input class="cr-input" id="crTypePostfix" placeholder="/"></label>
+            <label class="cr-check"><input type="checkbox" id="crTypeYear" checked> Добавлять год</label>
+            <div class="cr-span-3 cr-type-preview">Следующий договор получит номер: <strong id="crTypePreview">—</strong> <span class="cr-muted" id="crTypeWarn"></span></div>
         </div>
         <div class="cr-toolbar">
             <div class="cr-toolbar-group">
                 ${onPick ? '<button class="btn-primary" type="button" data-act="pick">Выбрать</button><button class="btn-secondary" type="button" data-act="pick-manual">Выбрать без автонумерации</button>' : ''}
-                <button class="btn-secondary" type="button" data-act="add">+ Добавить</button>
-                <button class="btn-secondary" type="button" data-act="save">Сохранить изменения</button>
+                <button class="${onPick ? 'btn-secondary' : 'btn-primary'}" type="button" data-act="save">Сохранить</button>
+                <button class="btn-secondary" type="button" data-act="clear">Новый тип</button>
                 <button class="btn-secondary" type="button" data-act="delete">Удалить</button>
-                <button class="btn-secondary" type="button" data-act="clear">Очистить форму</button>
             </div>
-            <input class="cr-search" id="crTypeFilter" type="search" placeholder="Фильтр по названию, префиксу…">
+            <input class="cr-search" id="crTypeFilter" type="search" placeholder="Фильтр по названию, префиксу, организации…">
         </div>
         <div class="cr-table-wrap cr-table-wrap--modal">
-            <table class="cr-table"><thead><tr><th>Наименование</th><th>Префикс</th><th>№ п/п</th><th>Разрядность</th><th>Постпрефикс</th><th>Год</th><th>Категория</th><th>Следующий номер</th></tr></thead><tbody id="crTypeBody"></tbody></table>
+            <table class="cr-table"><thead><tr><th>Организация</th><th>Наименование</th><th>Префикс</th><th>Последний №</th><th>Цифр</th><th>После номера</th><th>Год</th><th>Следующий номер</th></tr></thead><tbody id="crTypeBody"></tbody></table>
         </div>
-        <p class="cr-hint">Номер собирается так: <b>Префикс</b> + порядковый номер, дополненный нулями до <b>Разрядности</b> + <b>Постпрефикс</b> + год (если отмечено).
-        Пример: префикс «КР-», № 17, разрядность 5, постпрефикс «/П-», год → <b>КР-00017/П-${new Date().getFullYear()}</b>.
+        <p class="cr-hint">Номер собирается так: <b>Префикс</b> + порядковый номер с нулями слева + <b>После номера</b> + год (если отмечено).
+        Пример: префикс «ДП-», последний номер 16, цифр 4, после номера «/», год → следующий договор <b>ДП-0017/${new Date().getFullYear()}</b>.
         «Выбрать без автонумерации» — тип запишется в договор, а номер введёшь вручную, счётчик не изменится.</p>`, '', { wide: true });
 
     const field = id => modal.querySelector(`#${id}`);
@@ -601,15 +616,19 @@ async function crOpenDocTypes(onPick = null) {
         add_year: field('crTypeYear').checked ? 1 : 0,
         counterparty_id: Number(field('crTypeCounterparty').value || 0),
     });
-    const updatePreview = () => { field('crTypePreview').textContent = crFormatNumber(formValues(), formValues().counter + 1); };
+    const updatePreview = () => {
+        const values = formValues();
+        field('crTypePreview').textContent = crFormatNumber(values, values.counter + 1);
+        field('crTypeWarn').textContent = /\d$/.test(values.prefix) ? 'Префикс заканчивается цифрой — она слипнется с номером. Номер ставится сам, в префикс его не пиши.' : '';
+    };
     const renderRows = () => {
         const filter = field('crTypeFilter').value.trim().toLowerCase();
         const rows = crState.docTypes.filter(t => !filter || `${t.name} ${t.prefix} ${t.counterparty_name}`.toLowerCase().includes(filter));
         field('crTypeBody').innerHTML = rows.length ? rows.map(t => `
             <tr class="${t.id === editingId ? 'cr-row--selected' : ''}" data-id="${t.id}">
-                <td>${crEsc(t.name)}</td><td>${crEsc(t.prefix)}</td><td>${t.counter}</td><td>${t.digits}</td>
-                <td>${crEsc(t.postfix)}</td><td>${Number(t.add_year) ? '✓' : ''}</td><td>${crEsc(t.counterparty_name)}</td><td>${crEsc(t.next_number)}</td>
-            </tr>`).join('') : '<tr><td colspan="8" class="cr-empty">Типов пока нет. Заполни форму сверху и нажми «+ Добавить».</td></tr>';
+                <td>${crEsc(t.counterparty_name)}</td><td>${crEsc(t.name)}</td><td>${crEsc(t.prefix)}</td><td>${t.counter}</td><td>${t.digits}</td>
+                <td>${crEsc(t.postfix)}</td><td>${Number(t.add_year) ? 'да' : ''}</td><td><strong>${crEsc(t.next_number)}</strong></td>
+            </tr>`).join('') : '<tr><td colspan="8" class="cr-empty">Типов пока нет. Заполни форму сверху и нажми «Сохранить».</td></tr>';
         field('crTypeBody').querySelectorAll('tr[data-id]').forEach(row => {
             const type = crState.docTypes.find(t => t.id === Number(row.dataset.id));
             row.onclick = () => fill(type);
@@ -621,29 +640,32 @@ async function crOpenDocTypes(onPick = null) {
         field('crTypeName').value = type?.name || '';
         field('crTypePrefix').value = type?.prefix || '';
         field('crTypeCounter').value = type?.counter || 0;
-        field('crTypeDigits').value = type?.digits || 0;
-        field('crTypePostfix').value = type?.postfix || '';
-        field('crTypeYear').checked = !!Number(type?.add_year);
-        field('crTypeCounterparty').innerHTML = crCounterpartyOptions(type?.counterparty_id || 0, '— без категории —');
+        field('crTypeDigits').value = type ? type.digits : 4;
+        field('crTypePostfix').value = type ? type.postfix : '/';
+        field('crTypeYear').checked = type ? !!Number(type.add_year) : true;
+        const own = crState.counterparties.filter(p => Number(p.is_own));
+        field('crTypeCounterparty').innerHTML = crCounterpartyOptions(type ? type.counterparty_id : (own.length === 1 ? own[0].id : 0), '— выбери организацию —', true);
         updatePreview();
         renderRows();
     };
     ['crTypeName', 'crTypePrefix', 'crTypeCounter', 'crTypeDigits', 'crTypePostfix', 'crTypeYear'].forEach(id => field(id).addEventListener('input', updatePreview));
     field('crTypeFilter').addEventListener('input', renderRows);
     const reload = async () => { await crLoadDocTypes(); renderRows(); };
-    modal.querySelector('[data-act="add"]').onclick = async () => {
-        const res = await apiCall('/cr/doc_types', 'POST', formValues());
-        if (crFail(res)) return customAlert(crErrorText(res, 'Не удалось добавить тип.'));
-        editingId = res.id;
-        await reload();
-        showToast('Типы документов', 'Тип добавлен');
-    };
+    modal.querySelector('[data-act="add-own"]').onclick = () => crOpenCounterparty(0, async newId => {
+        await crLoadCounterparties();
+        field('crTypeCounterparty').innerHTML = crCounterpartyOptions(newId, '— выбери организацию —', true);
+    }, { is_own: 1 });
+    // One «Сохранить»: a new type when nothing is selected, otherwise the selected one is updated.
     modal.querySelector('[data-act="save"]').onclick = async () => {
-        if (!editingId) return customAlert('Выбери тип в таблице, чтобы сохранить изменения.');
-        const res = await apiCall(`/cr/doc_types/${editingId}`, 'PUT', formValues());
+        const values = formValues();
+        if (!values.counterparty_id) return customAlert('Выбери нашу организацию. Если её нет в списке — нажми «+ Добавить».');
+        if (!values.name) return customAlert('Укажи наименование типа документа.');
+        const res = await apiCall(editingId ? `/cr/doc_types/${editingId}` : '/cr/doc_types', editingId ? 'PUT' : 'POST', values);
         if (crFail(res)) return customAlert(crErrorText(res, 'Не удалось сохранить тип.'));
+        const wasNew = !editingId;
+        if (wasNew) editingId = res.id;
         await reload();
-        showToast('Типы документов', 'Изменения сохранены');
+        showToast('Типы документов', wasNew ? 'Тип добавлен' : 'Изменения сохранены');
     };
     modal.querySelector('[data-act="delete"]').onclick = async () => {
         if (!editingId) return customAlert('Выбери тип в таблице.');
@@ -760,7 +782,7 @@ async function crOpenCard(contractId) {
 function crSectionCount(contract, key) {
     if (key === 'parties') return contract.parties.length;
     if (key === 'approvals') return contract.approvals.length;
-    if (key === 'files') return contract.files.length;
+    if (key === 'files') return contract.files.filter(f => f.section !== 'specs').length;
     if (CR_ITEM_SECTIONS[key]) return (contract.items[key] || []).length;
     return null;
 }
@@ -785,7 +807,7 @@ function crRenderCard() {
     else if (section === 'files') body.innerHTML = crFilesSectionHtml(contract);
     else if (section === 'profit') body.innerHTML = crProfitHtml(contract);
     else if (section === 'charts') { body.innerHTML = crChartsHtml(); crDrawCharts(contract); }
-    else if (CR_ITEM_SECTIONS[section]) body.innerHTML = crItemSectionHtml(contract, section);
+    else if (CR_ITEM_SECTIONS[section]) body.innerHTML = crItemSectionHtml(contract, section) + (section === 'specs' ? crFileBlockHtml(contract, 'specs') : '');
     if (contract.access_level !== 'edit') body.querySelectorAll('input:not(.cr-keep), select, textarea, button:not(.cr-keep)').forEach(el => { el.disabled = true; });
 }
 
@@ -1308,8 +1330,9 @@ function crApprovalsSectionHtml(c) {
         <div class="cr-section-title">Согласования</div>
         <div class="cr-form-grid cr-form-grid--party">
             <label class="cr-span-2">Согласующий (сотрудник)<select class="cr-input" id="crApprover">${crUserOptions('', '— выбери сотрудника —')}</select></label>
+            <label class="cr-span-2">или группа — весь отдел<select class="cr-input" id="crApproverDept"><option value="">— выбери отдел —</option>${crDepartments().map(d => `<option value="${crEsc(d)}">${crEsc(d)}</option>`).join('')}</select></label>
             <label>Согласовать до<input class="cr-input" id="crApproverDue" type="date"></label>
-            <span class="cr-muted">Отдел и должность берутся из «Доступов».</span>
+            <span class="cr-muted">Отдел и должность берутся из «Доступов». Постоянные группы (юрист → бухгалтерия → директор) сохраняются в «Шаблонах листа согласования».</span>
         </div>
         <div class="cr-toolbar-group">
             <button class="btn-primary" type="button" onclick="crAddApproval()">Добавить в лист согласования</button>
@@ -1340,25 +1363,32 @@ function crApprovalsSectionHtml(c) {
         </div>`;
 }
 
+function crDepartments() {
+    return [...new Set(crState.users.map(u => String(u.department || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
+}
+
 async function crAddApproval() {
-    const approverEmail = document.getElementById('crApprover').value;
-    if (!approverEmail) return customAlert('Выбери согласующего из списка сотрудников.');
-    if (crState.card.approvals.some(a => a.status === 'pending' && String(a.approver_email || '').toLowerCase() === approverEmail)) {
-        return customAlert('Этот сотрудник уже в листе согласования и ещё не принял решение.');
+    const single = document.getElementById('crApprover').value;
+    const department = document.getElementById('crApproverDept').value;
+    if (!single && !department) return customAlert('Выбери сотрудника или отдел.');
+    const waiting = new Set(crState.card.approvals.filter(a => a.status === 'pending').map(a => String(a.approver_email || '').toLowerCase()));
+    const emails = single ? [single] : crState.users.filter(u => String(u.department || '').trim() === department).map(u => String(u.email).toLowerCase());
+    const toAdd = emails.filter(email => !waiting.has(email));
+    if (!toAdd.length) return customAlert(single ? 'Этот сотрудник уже в листе согласования и ещё не принял решение.' : 'Все сотрудники этого отдела уже в листе согласования.');
+    const due = document.getElementById('crApproverDue').value;
+    for (const email of toAdd) {
+        const res = await apiCall(`/cr/contracts/${crState.card.id}/approvals`, 'POST', { approver_email: email, due_date: due });
+        if (crFail(res)) { customAlert(crErrorText(res, 'Не удалось добавить согласующего.')); break; }
     }
-    const res = await apiCall(`/cr/contracts/${crState.card.id}/approvals`, 'POST', {
-        approver_email: approverEmail,
-        due_date: document.getElementById('crApproverDue').value,
-    });
-    if (crFail(res)) return customAlert(crErrorText(res, 'Не удалось добавить согласующего.'));
     crReloadCard();
 }
 
 async function crDecide(approvalId, status) {
     let comment = '';
     if (status === 'approved_with_notes' || status === 'rejected') {
-        comment = await crPromptName(status === 'rejected' ? 'Причина отклонения' : 'Замечания');
+        comment = await crPromptText(status === 'rejected' ? 'Причина отклонения' : 'Замечания');
         if (comment === null) return;
+        if (!comment) return customAlert(status === 'rejected' ? 'Напиши причину отклонения.' : 'Напиши замечания.');
     }
     const res = await apiCall(`/cr/approvals/${approvalId}`, 'PUT', { status, comment });
     if (crFail(res)) return customAlert(crErrorText(res, 'Не удалось сохранить решение.'));
@@ -1425,30 +1455,41 @@ function crExportApprovals() {
 // ---- files
 
 function crFilesSectionHtml(c) {
+    return crFileBlockHtml(c, 'files');
+}
+
+// The same uploader serves «Файлы договора» and «Спецификации»; files remember their section.
+function crFileBlockHtml(c, section) {
     const size = bytes => bytes > 1048576 ? `${(bytes / 1048576).toFixed(1)} МБ` : `${Math.max(1, Math.round(bytes / 1024))} КБ`;
+    const files = c.files.filter(f => (f.section || 'files') === section);
     return `
-        <div class="cr-section-title">Файлы договора</div>
-        <div class="cr-toolbar-group">
-            <label class="btn-primary cr-upload">Загрузить файл<input type="file" multiple onchange="crUploadFiles(this)"></label>
-            <span class="cr-muted">До 25 МБ на файл. Текст из PDF, DOCX и TXT индексируется — по нему работает поиск «По файлам» в реестре.</span>
+        <div class="cr-section-title">${section === 'specs' ? 'Файлы спецификаций' : 'Файлы договора'}</div>
+        <div class="cr-form-grid cr-form-grid--party">
+            <label class="cr-span-2">Название файла<input class="cr-input" id="crFileTitle-${section}" placeholder="${section === 'specs' ? 'Например: Спецификация № 1 к договору' : 'Например: Договор, подписанный обеими сторонами'}"></label>
+            <label class="btn-primary cr-upload">Выбрать и загрузить файл<input type="file" multiple onchange="crUploadFiles(this, '${section}')"></label>
         </div>
+        <p class="cr-muted">До 25 МБ на файл. Если название не указать, будет имя файла. Текст из PDF, DOCX и TXT индексируется — по нему работает поиск «По файлам» в реестре.</p>
         <div class="cr-table-wrap">
-            <table class="cr-table"><thead><tr><th>Файл</th><th>Размер</th><th>Загрузил</th><th>Дата</th><th></th></tr></thead>
-            <tbody>${c.files.length ? c.files.map(f => `
+            <table class="cr-table"><thead><tr><th>Название</th><th>Файл</th><th>Размер</th><th>Загрузил</th><th>Дата</th><th></th></tr></thead>
+            <tbody>${files.length ? files.map(f => `
                 <tr>
-                    <td class="cr-wrap"><a href="${crEsc(f.file_url)}" target="_blank" rel="noopener">${crEsc(f.filename)}</a></td>
+                    <td class="cr-wrap"><a href="${crEsc(f.file_url)}" target="_blank" rel="noopener">${crEsc(f.title || f.filename)}</a></td>
+                    <td class="cr-wrap">${crEsc(f.filename)}</td>
                     <td>${size(Number(f.size_bytes || 0))}</td><td>${crEsc(f.uploaded_by)}</td>
                     <td>${new Date(f.created_at * 1000).toLocaleString('ru-RU')}</td>
                     <td><button class="cr-link-danger" type="button" onclick="crDeleteFile(${f.id})">Удалить</button></td>
-                </tr>`).join('') : '<tr><td colspan="5" class="cr-empty">Файлов пока нет.</td></tr>'}</tbody></table>
+                </tr>`).join('') : '<tr><td colspan="6" class="cr-empty">Файлов пока нет.</td></tr>'}</tbody></table>
         </div>`;
 }
 
-async function crUploadFiles(input) {
+async function crUploadFiles(input, section = 'files') {
     const files = [...(input.files || [])];
+    const title = (document.getElementById(`crFileTitle-${section}`)?.value || '').trim();
     for (const file of files) {
         const form = new FormData();
         form.append('file', file);
+        form.append('title', title);
+        form.append('section', section);
         const res = await apiCall(`/cr/contracts/${crState.card.id}/files`, 'POST', form);
         if (crFail(res)) customAlert(`${file.name}: ${crErrorText(res, 'не загрузился')}`);
     }
@@ -1566,7 +1607,7 @@ function crViewHtml(c) {
         block(`${schema.title} <span class="crv-count">${c.items[key].length}</span>`, `<table class="crv-table"><tr>${schema.cols.map(col => `<th>${col[1]}</th>`).join('')}</tr>
             ${c.items[key].map(r => `<tr>${schema.cols.map(col => `<td class="${col[2] === 'money' ? 'cr-num' : ''}">${crItemCell(col, r[col[0]])}</td>`).join('')}</tr>`).join('')}</table>`)).join('');
 
-    const files = c.files.length ? `<ul class="crv-files">${c.files.map(f => `<li><a href="${crEsc(f.file_url)}" target="_blank" rel="noopener">${crEsc(f.filename)}</a><small>${crEsc(f.uploaded_by)} · ${new Date(f.created_at * 1000).toLocaleDateString('ru-RU')}</small></li>`).join('')}</ul>` : '';
+    const files = c.files.length ? `<ul class="crv-files">${c.files.map(f => `<li><a href="${crEsc(f.file_url)}" target="_blank" rel="noopener">${crEsc(f.title || f.filename)}</a><small>${crEsc(f.uploaded_by)} · ${new Date(f.created_at * 1000).toLocaleDateString('ru-RU')}</small></li>`).join('')}</ul>` : '';
     const access = (c.items.access || []).length ? `<p class="crv-sub">Доступ ограничен: ${(c.items.access || []).map(r => crItemCell(CR_ITEM_SECTIONS.access.cols[0], r.user) + (r.level === 'edit' ? ' (изменение)' : ' (просмотр)')).join(', ')}</p>` : '';
 
     return `
@@ -1721,29 +1762,55 @@ async function crOpenCounterparty(id, onSaved = null, prefill = null) {
     if (!crState.counterparties.length) await crLoadCounterparties();
     const p = id ? crState.counterparties.find(item => item.id === id) : { ...(prefill || {}) };
     if (!p) return customAlert('Контрагент не найден.');
-    const f = (label, name, extra = '') => `<label>${label}<input class="cr-input" data-cp="${name}" value="${crEsc(p[name] || '')}" ${extra}></label>`;
+    // data-forms: which legal forms show the field; data-labels: per-form caption (ul|ip|fl|foreign).
+    const f = (label, name, forms, extra = '', cls = '') => `<label class="${cls}" data-forms="${forms}" data-labels="${crEsc(label)}"><span class="cr-cp-label"></span><input class="cr-input" data-cp="${name}" value="${crEsc(p[name] || '')}" ${extra}></label>`;
+    const form = p.legal_form || (String(p.inn || '').length === 12 ? 'ip' : 'ul');
     const modal = crModal(id ? 'Карточка контрагента' : 'Новый контрагент', `
         <div class="cr-form-grid cr-form-grid--2">
-            <label class="cr-span-2">ИНН<span class="cr-input-row"><input class="cr-input" data-cp="inn" value="${crEsc(p.inn || '')}" inputmode="numeric" maxlength="12"><button class="btn-secondary" type="button" data-act="lookup">Заполнить по ИНН</button></span></label>
-            <label class="cr-span-2">Полное наименование<input class="cr-input" data-cp="name" value="${crEsc(p.name || '')}"></label>
-            ${f('Краткое наименование', 'short_name')}
-            ${f('КПП', 'kpp', 'maxlength="9"')}
-            ${f('ОГРН', 'ogrn', 'maxlength="15"')}
-            ${f('Руководитель', 'director')}
-            <label class="cr-span-2">Юридический адрес<input class="cr-input" data-cp="legal_address" value="${crEsc(p.legal_address || '')}"></label>
-            ${f('Телефон', 'phone')}
-            ${f('Email', 'email')}
-            ${f('Статус', 'status')}
-            <label class="cr-check"><input type="checkbox" data-cp="is_own" ${Number(p.is_own) ? 'checked' : ''}> Наша организация</label>
+            <label class="cr-span-2">Юридическая форма<select class="cr-input" data-cp="legal_form">
+                ${[['ul', 'Организация (юрлицо РФ)'], ['ip', 'Индивидуальный предприниматель'], ['fl', 'Физическое лицо'], ['foreign', 'Иностранная компания']]
+                    .map(([v, t]) => `<option value="${v}" ${v === form ? 'selected' : ''}>${t}</option>`).join('')}
+            </select></label>
+            <label class="cr-span-2" data-forms="ul,ip,fl" data-labels="ИНН|ИНН (12 цифр)|ИНН (если есть)"><span class="cr-cp-label"></span><span class="cr-input-row"><input class="cr-input" data-cp="inn" value="${crEsc(p.inn || '')}" inputmode="numeric" maxlength="12"><button class="btn-secondary" type="button" data-act="lookup">Заполнить по ИНН</button></span></label>
+            ${f('Полное наименование|ФИО предпринимателя|ФИО полностью|Наименование', 'name', 'ul,ip,fl,foreign', '', 'cr-span-2')}
+            ${f('Краткое наименование|Краткое наименование (ИП Иванов И.И.)||Краткое наименование', 'short_name', 'ul,ip,foreign')}
+            ${f('Страна', 'country', 'foreign')}
+            ${f('КПП', 'kpp', 'ul', 'maxlength="9"')}
+            ${f('ОГРН|ОГРНИП||Регистрационный номер', 'ogrn', 'ul,ip,foreign', 'maxlength="40"')}
+            ${f('Руководитель|||Руководитель', 'director', 'ul,foreign')}
+            ${f('Паспорт: серия, номер, кем и когда выдан', 'passport', 'fl', '', 'cr-span-2')}
+            ${f('Юридический адрес|Адрес регистрации|Адрес регистрации|Адрес', 'legal_address', 'ul,ip,fl,foreign', '', 'cr-span-2')}
+            ${f('Телефон', 'phone', 'ul,ip,fl,foreign')}
+            ${f('Email', 'email', 'ul,ip,fl,foreign')}
+            ${f('Статус', 'status', 'ul,ip,foreign')}
+            <label class="cr-check" data-forms="ul,ip,foreign"><input type="checkbox" data-cp="is_own" ${Number(p.is_own) ? 'checked' : ''}> Наша организация</label>
             <label class="cr-span-2">Примечание<textarea class="cr-input" data-cp="note" rows="3">${crEsc(p.note || '')}</textarea></label>
         </div>
         <p class="cr-muted" data-act="lookup-status"></p>`,
         `${id ? '<button class="btn-secondary cr-left" type="button" data-act="delete">Удалить</button>' : ''}
          <button class="btn-secondary" type="button" data-act="cancel">Отмена</button>
          <button class="btn-primary" type="button" data-act="save">Сохранить</button>`, { wide: true });
+    const formSelect = modal.querySelector('[data-cp="legal_form"]');
+    const applyForm = () => {
+        const current = formSelect.value;
+        const index = ['ul', 'ip', 'fl', 'foreign'].indexOf(current);
+        modal.querySelectorAll('[data-forms]').forEach(el => {
+            el.style.display = el.dataset.forms.split(',').includes(current) ? '' : 'none';
+            const caption = el.querySelector('.cr-cp-label');
+            if (caption) {
+                const labels = el.dataset.labels.split('|');
+                caption.textContent = labels[index] || labels[0];
+            }
+        });
+    };
+    formSelect.addEventListener('change', applyForm);
+    applyForm();
     const values = () => {
         const out = {};
-        modal.querySelectorAll('[data-cp]').forEach(el => { out[el.dataset.cp] = el.type === 'checkbox' ? (el.checked ? 1 : 0) : el.value.trim(); });
+        modal.querySelectorAll('[data-cp]').forEach(el => {
+            if (el.closest('[data-forms]')?.style.display === 'none') return;
+            out[el.dataset.cp] = el.type === 'checkbox' ? (el.checked ? 1 : 0) : el.value.trim();
+        });
         return out;
     };
     modal.querySelector('[data-act="cancel"]').onclick = () => modal.closeModal();
@@ -1753,6 +1820,7 @@ async function crOpenCounterparty(id, onSaved = null, prefill = null) {
         statusEl.textContent = 'Ищем…';
         const res = await apiCall(`/cr/counterparties/lookup?inn=${encodeURIComponent(inn)}`);
         if (crFail(res)) { statusEl.textContent = crErrorText(res, 'Не найдено.'); return; }
+        if (inn.length === 12 && formSelect.value === 'ul') { formSelect.value = 'ip'; applyForm(); }
         Object.entries(res.counterparty).forEach(([key, value]) => {
             const el = modal.querySelector(`[data-cp="${key}"]`);
             if (el && value) el.value = value;
@@ -1761,8 +1829,15 @@ async function crOpenCounterparty(id, onSaved = null, prefill = null) {
     };
     modal.querySelector('[data-act="save"]').onclick = async () => {
         const payload = values();
-        if (!payload.name) return customAlert('Укажи наименование контрагента.');
+        if (!payload.name) return customAlert(['ip', 'fl'].includes(payload.legal_form) ? 'Укажи ФИО.' : 'Укажи наименование контрагента.');
         const res = await apiCall(id ? `/cr/counterparties/${id}` : '/cr/counterparties', id ? 'PUT' : 'POST', payload);
+        if (res && res.error === 'duplicate' && res.id) {
+            modal.closeModal();
+            await crLoadCounterparties();
+            if (onSaved) { showToast('Контрагенты', 'Такой контрагент уже был в справочнике — выбран он'); return onSaved(res.id); }
+            customAlert('Такой контрагент уже есть в справочнике — открываю его карточку.');
+            return crOpenCounterparty(res.id);
+        }
         if (crFail(res)) return customAlert(crErrorText(res, 'Не удалось сохранить контрагента.'));
         modal.closeModal();
         showToast('Контрагенты', 'Сохранено');
