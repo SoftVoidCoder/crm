@@ -675,6 +675,8 @@ def approve(data: RoleData, request: Request):
     after = _load_user_snapshot(email)
     record_field_changes("user", email, before, after, actor.get("email", ""), actor.get("name", ""))
     ip_address, user_agent = _request_meta(request)
+    # Failed logins made before the account existed must not lock out the newly approved employee.
+    clear_auth_attempts("login_email", email)
     audit_log("user_approved", actor_email=actor.get("email", ""), actor_name=actor.get("name", ""), entity_type="user", entity_id=email, details={"role": role, "is_head": data.is_head}, ip_address=ip_address, user_agent=user_agent)
     create_notification("Доступ одобрен", f"Твоя заявка в Korda CRM одобрена. Роль: {role}.", user_email=email, category="user", entity_type="user", entity_id=email)
     send_email_task(email, "Доступ в Korda CRM одобрен",
