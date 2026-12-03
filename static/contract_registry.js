@@ -772,7 +772,7 @@ async function crOpenCard(contractId) {
 function crSectionCount(contract, key) {
     if (key === 'parties') return contract.parties.length;
     if (key === 'approvals') return contract.approvals.length;
-    if (key === 'files') return contract.files.filter(f => f.section !== 'specs').length;
+    if (key === 'files') return contract.files.filter(f => (f.section || 'files') === 'files').length;
     if (CR_ITEM_SECTIONS[key]) return (contract.items[key] || []).length;
     return null;
 }
@@ -797,7 +797,7 @@ function crRenderCard() {
     else if (section === 'files') body.innerHTML = crFilesSectionHtml(contract);
     else if (section === 'profit') body.innerHTML = crProfitHtml(contract);
     else if (section === 'charts') { body.innerHTML = crChartsHtml(); crDrawCharts(contract); }
-    else if (CR_ITEM_SECTIONS[section]) body.innerHTML = crItemSectionHtml(contract, section) + (section === 'specs' ? crOrphanSpecFilesHtml(contract) : '');
+    else if (CR_ITEM_SECTIONS[section]) body.innerHTML = crItemSectionHtml(contract, section) + (crRowFiles(section) ? crOrphanSpecFilesHtml(contract, section) : '');
     if (contract.access_level !== 'edit') body.querySelectorAll('input:not(.cr-keep), select, textarea, button:not(.cr-keep)').forEach(el => { el.disabled = true; });
 }
 
@@ -1069,21 +1069,21 @@ function crItemSectionHtml(contract, section) {
     return `
         <div class="cr-section-title">${schema.title}</div>
         ${accessHint}
-        <div class="cr-form-grid cr-item-form">${schema.cols.map(col => crItemInput(col, values[col[0]])).join('')}${section === 'specs' ? `<label class="cr-span-2">Файл${editing ? ' (добавится к уже прикреплённым)' : ''}<input class="cr-input" type="file" id="crItemFile" multiple></label>` : ''}</div>
+        <div class="cr-form-grid cr-item-form">${schema.cols.map(col => crItemInput(col, values[col[0]])).join('')}${crRowFiles(section) ? `<label class="cr-span-2">Файл (Word, Excel, PDF, фото)${editing ? ' (добавится к уже прикреплённым)' : ''}<input class="cr-input" type="file" id="crItemFile" multiple></label>` : ''}</div>
         <div class="cr-toolbar-group">
             <button class="btn-primary" type="button" onclick="crSaveItem('${section}')">${editing ? 'Сохранить строку' : 'Добавить'}</button>
             ${editing ? `<button class="btn-secondary" type="button" onclick="crCancelItemEdit()">Отмена</button>` : ''}
             <button class="btn-secondary cr-keep" type="button" onclick="crExportItems('${section}')">Excel</button>
         </div>
         <div class="cr-table-wrap">
-            <table class="cr-table"><thead><tr><th>№</th>${schema.cols.map(c => `<th>${c[1]}</th>`).join('')}${section === 'specs' ? '<th>Файл</th>' : ''}<th>Добавил</th><th></th></tr></thead>
+            <table class="cr-table"><thead><tr><th>№</th>${schema.cols.map(c => `<th>${c[1]}</th>`).join('')}${crRowFiles(section) ? '<th>Файл</th>' : ''}<th>Добавил</th><th></th></tr></thead>
             <tbody>${rows.length ? rows.map((r, i) => `
                 <tr class="${editing && editing.id === r.id ? 'cr-row--selected' : ''}" ondblclick="crEditItem('${section}', ${r.id})">
                     <td>${i + 1}</td>${schema.cols.map(c => `<td class="${c[2] === 'money' ? 'cr-num' : ''}">${crItemCell(c, r[c[0]])}</td>`).join('')}
-                    ${section === 'specs' ? `<td class="cr-wrap">${crItemFilesHtml(contract, r.id)}</td>` : ''}
+                    ${crRowFiles(section) ? `<td class="cr-wrap">${crItemFilesHtml(contract, r.id)}</td>` : ''}
                     <td class="cr-muted">${crEsc(r.created_by)}</td>
                     <td class="cr-actions"><button type="button" onclick="crEditItem('${section}', ${r.id})">Изменить</button><button type="button" class="cr-link-danger" onclick="crDeleteItem(${r.id})">Удалить</button></td>
-                </tr>`).join('') : `<tr><td colspan="${schema.cols.length + (section === 'specs' ? 4 : 3)}" class="cr-empty">Записей нет.</td></tr>`}</tbody></table>
+                </tr>`).join('') : `<tr><td colspan="${schema.cols.length + (crRowFiles(section) ? 4 : 3)}" class="cr-empty">Записей нет.</td></tr>`}</tbody></table>
         </div>
         ${totals ? `<div class="cr-footer">${totals}</div>` : ''}`;
 }
@@ -1117,7 +1117,9 @@ async function crSaveItem(section) {
     for (const file of [...(fileInput?.files || [])]) {
         const form = new FormData();
         form.append('file', file);
-        form.append('title', [data.kind, data.number ? `№ ${data.number}` : '', data.date ? `от ${crDate(data.date)}` : ''].filter(Boolean).join(' '));
+        form.append('title', section === 'specs'
+            ? [data.kind, data.number ? `№ ${data.number}` : '', data.date ? `от ${crDate(data.date)}` : ''].filter(Boolean).join(' ')
+            : `${CR_ITEM_SECTIONS[section].title}: ${Object.values(data).find(v => typeof v === 'string' && v) || ''}`.trim());
         form.append('section', section);
         form.append('item_id', String(itemId));
         const up = await apiCall(`/cr/contracts/${crState.card.id}/files`, 'POST', form);
@@ -1132,11 +1134,16 @@ function crItemFilesHtml(contract, itemId) {
         `<div><a href="${crEsc(f.file_url)}" target="_blank" rel="noopener">${crEsc(f.filename)}</a> <button type="button" class="cr-link-danger" onclick="crDeleteFile(${f.id})">убрать</button></div>`).join('') || '<span class="cr-muted">—</span>';
 }
 
-// Spec files uploaded before files were attached to rows: still visible, can be removed.
-function crOrphanSpecFilesHtml(contract) {
-    const files = contract.files.filter(f => f.section === 'specs' && !Number(f.item_id));
+// Every row section except «Права доступа» can carry files.
+function crRowFiles(section) {
+    return section !== 'access' && !!CR_ITEM_SECTIONS[section];
+}
+
+// Files left without a row (uploaded before rows had files, or their row was deleted): still visible, can be removed.
+function crOrphanSpecFilesHtml(contract, section) {
+    const files = contract.files.filter(f => f.section === section && !Number(f.item_id));
     if (!files.length) return '';
-    return `<div class="cr-section-title">Файлы без строки спецификации</div>
+    return `<div class="cr-section-title">Файлы без строки</div>
         <p class="cr-muted">Загружены отдельно от строк. Новые файлы прикрепляй в форме строки — поле «Файл».</p>
         <div class="cr-table-wrap"><table class="cr-table"><thead><tr><th>Название</th><th>Файл</th><th>Дата</th><th></th></tr></thead><tbody>${files.map(f => `
             <tr><td class="cr-wrap"><a href="${crEsc(f.file_url)}" target="_blank" rel="noopener">${crEsc(f.title || f.filename)}</a></td><td class="cr-wrap">${crEsc(f.filename)}</td>
@@ -1348,13 +1355,14 @@ function crApprovalsSectionHtml(c) {
     return `
         <div class="cr-section-title">Согласования</div>
         <div class="cr-form-grid cr-form-grid--party">
-            <label class="cr-span-2">Согласующий (сотрудник)<select class="cr-input" id="crApprover">${crUserOptions('', '— выбери сотрудника —')}</select></label>
-            <label class="cr-span-2">или группа — весь отдел<select class="cr-input" id="crApproverDept"><option value="">— выбери отдел —</option>${crDepartments().map(d => `<option value="${crEsc(d)}">${crEsc(d)}</option>`).join('')}</select></label>
+            <label class="cr-span-2">Отметить весь отдел<select class="cr-input" id="crApproverDept" onchange="crTickDepartment(this.value)"><option value="">— выбери отдел —</option>${crDepartments().map(d => `<option value="${crEsc(d)}">${crEsc(d)}</option>`).join('')}</select></label>
             <label>Согласовать до<input class="cr-input" id="crApproverDue" type="date"></label>
-            <span class="cr-muted">Отдел и должность берутся из «Доступов». Постоянные группы (юрист → бухгалтерия → директор) сохраняются в «Шаблонах листа согласования».</span>
+            <span class="cr-muted">Отметь галочками нужных сотрудников и нажми «Добавить отмеченных». Постоянные группы сохраняются в «Шаблонах листа согласования».</span>
         </div>
+        <div class="cr-approver-pick" id="crApproverPick">${crState.users.slice().sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ru')).map(u =>
+            `<label class="cr-check"><input type="checkbox" value="${crEsc(String(u.email).toLowerCase())}" data-dept="${crEsc(String(u.department || '').trim())}"> ${crEsc(crUserLabel(u))}</label>`).join('') || '<span class="cr-muted">Сотрудников пока нет.</span>'}</div>
         <div class="cr-toolbar-group">
-            <button class="btn-primary" type="button" onclick="crAddApproval()">Добавить в лист согласования</button>
+            <button class="btn-primary" type="button" onclick="crAddApproval()">Добавить отмеченных</button>
             <button class="btn-secondary" type="button" onclick="crOpenApprovalTemplates()">Шаблоны листа согласования</button>
             <button class="btn-secondary cr-keep" type="button" onclick="crPrintApprovals()">Печать листа согласования</button>
             <button class="btn-secondary cr-keep" type="button" onclick="crExportApprovals()">Excel</button>
@@ -1382,18 +1390,21 @@ function crApprovalsSectionHtml(c) {
         </div>`;
 }
 
+function crTickDepartment(department) {
+    if (!department) return;
+    document.querySelectorAll('#crApproverPick input').forEach(el => { if (el.dataset.dept === department) el.checked = true; });
+}
+
 function crDepartments() {
     return [...new Set(crState.users.map(u => String(u.department || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
 }
 
 async function crAddApproval() {
-    const single = document.getElementById('crApprover').value;
-    const department = document.getElementById('crApproverDept').value;
-    if (!single && !department) return customAlert('Выбери сотрудника или отдел.');
+    const emails = [...document.querySelectorAll('#crApproverPick input:checked')].map(el => el.value);
+    if (!emails.length) return customAlert('Отметь галочками сотрудников, которых нужно добавить.');
     const waiting = new Set(crState.card.approvals.filter(a => a.status === 'pending').map(a => String(a.approver_email || '').toLowerCase()));
-    const emails = single ? [single] : crState.users.filter(u => String(u.department || '').trim() === department).map(u => String(u.email).toLowerCase());
     const toAdd = emails.filter(email => !waiting.has(email));
-    if (!toAdd.length) return customAlert(single ? 'Этот сотрудник уже в листе согласования и ещё не принял решение.' : 'Все сотрудники этого отдела уже в листе согласования.');
+    if (!toAdd.length) return customAlert('Отмеченные сотрудники уже в листе согласования и ещё не приняли решение.');
     const due = document.getElementById('crApproverDue').value;
     for (const email of toAdd) {
         const res = await apiCall(`/cr/contracts/${crState.card.id}/approvals`, 'POST', { approver_email: email, due_date: due });
@@ -1936,7 +1947,7 @@ Object.assign(window, {
     crOpenSelected, crEditSelected, crOpenView, crViewFromCard, crOpenInNewTab, crCopySelected, crDeleteSelected, crBulkStatus, crExport, crToggleExportMenu, crAddFolder,
     crRenameFolder, crDeleteFolder, crOpenDocTypes, crOpenCreate, crOpenCard, crSwitchSection, crSwitchMainTab, crAddParty,
     crUpdateParty, crDeleteParty, crExportParties, crPrintEnvelope, crAddApproval, crDecide, crDeleteApproval,
-    crOpenApprovalTemplates, crExportApprovals, crUploadFiles, crDeleteFile, crPrintApprovals, crRenderCounterparties,
+    crOpenApprovalTemplates, crExportApprovals, crTickDepartment, crUploadFiles, crDeleteFile, crPrintApprovals, crRenderCounterparties,
     crLookupInn, crOpenCounterparty, crSwitchPageTab, crAfterCounterpartyCreated, crSetStatusFilter, crToggleMine, crToggleFileSearch,
     crSetFilesQuery, crSetColumnFilter, crEditItem, crCancelItemEdit, crSaveItem, crDeleteItem, crExportItems, crDeleteParam,
 });

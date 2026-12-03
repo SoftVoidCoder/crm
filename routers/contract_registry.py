@@ -1338,7 +1338,7 @@ async def upload_contract_file(contract_id: int, request: Request, file: UploadF
         c = conn.cursor()
         c.execute(
             "INSERT INTO cr_contract_files (contract_id, item_id, title, section, filename, file_url, size_bytes, uploaded_by, created_at, content_text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (contract_id, max(0, item_id), _text(title, 300), "specs" if section == "specs" else "files", original, f"/uploads/contract_registry/{contract_id}/{stored}", len(data), actor.get("name") or actor.get("email", ""), int(time.time()), content_text),
+            (contract_id, max(0, item_id), _text(title, 300), section if section in ITEM_SECTIONS - {"access"} else "files", original, f"/uploads/contract_registry/{contract_id}/{stored}", len(data), actor.get("name") or actor.get("email", ""), int(time.time()), content_text),
         )
         file_id = c.lastrowid
         conn.commit()
