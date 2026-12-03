@@ -300,3 +300,13 @@
 .dc-file .cr-icon { width: 15px; height: 15px; }
 .cr-folders-tools button { display: inline-flex; align-items: center; justify-content: center; }
 .cr-folders-tools .cr-icon { width: 15px; height: 15px; }
+
+.cr-input--narrow { max-width: 180px; }
+.cr-tpl-people { margin: 4px 0 12px; padding-left: 22px; display: grid; gap: 6px; font-size: 14px; }
+.cr-tpl-people li { display: flex; align-items: center; gap: 8px; }
+.cr-tpl-people li span { min-width: 280px; }
+.cr-tpl-people button { border: 1px solid var(--border); background: var(--surface); border-radius: 6px; padding: 3px 9px; cursor: pointer; }
+.cr-tpl-people button:disabled { opacity: .4; cursor: default; }
+/* Confirm / alert dialogs opened from a contract card must sit above it. */
+html body #genericModal.modal-overlay, html body #genericModal { z-index: 9500 !important; }
+html body .toast-container { z-index: 9600 !important; }

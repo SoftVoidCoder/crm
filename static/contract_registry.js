@@ -571,168 +571,158 @@ function crCounterpartyOptions(selectedId, emptyLabel = '— не выбран �
 
 // ---------- document types ----------
 
-// onPick(type, noAutonumber) — режим выбора типа из окна создания договора.
-async function crOpenDocTypes(onPick = null) {
-    await Promise.all([crLoadDocTypes(), crLoadCounterparties()]);
-    let editingId = 0;
-    const modal = crModal('Типы документов', `
-        <p class="cr-hint">Тип документа задаёт автонумерацию: каждый новый договор этого типа сам получает следующий порядковый номер (1, 2, 3…).
-        Выбери тип в таблице, чтобы изменить его, или заполни форму и нажми «Сохранить», чтобы добавить новый.</p>
-        <div class="cr-form-grid cr-form-grid--types">
-            <label class="cr-span-2">Наша организация
-                <span class="cr-input-row"><select class="cr-input" id="crTypeCounterparty"></select><button class="btn-secondary" type="button" data-act="add-own">+ Добавить</button></span>
-            </label>
-            <label class="cr-span-2">Наименование типа<input class="cr-input" id="crTypeName" placeholder="Например: Договор поставки"></label>
-            <label>Префикс — буквы перед номером<input class="cr-input" id="crTypePrefix" placeholder="ДП-"></label>
-            <label>Последний выданный номер<input class="cr-input" id="crTypeCounter" type="number" min="0" value="0"></label>
-            <label>Цифр в номере<input class="cr-input" id="crTypeDigits" type="number" min="0" max="12" value="4" title="Номер дополняется нулями слева: 4 цифры → 0001"></label>
-            <label>После номера<input class="cr-input" id="crTypePostfix" placeholder="/"></label>
-            <label class="cr-check"><input type="checkbox" id="crTypeYear" checked> Добавлять год</label>
-            <div class="cr-span-3 cr-type-preview">Следующий договор получит номер: <strong id="crTypePreview">—</strong> <span class="cr-muted" id="crTypeWarn"></span></div>
-        </div>
-        <div class="cr-toolbar">
-            <div class="cr-toolbar-group">
-                ${onPick ? '<button class="btn-primary" type="button" data-act="pick">Выбрать</button><button class="btn-secondary" type="button" data-act="pick-manual">Выбрать без автонумерации</button>' : ''}
-                <button class="${onPick ? 'btn-secondary' : 'btn-primary'}" type="button" data-act="save">Сохранить</button>
-                <button class="btn-secondary" type="button" data-act="clear">Новый тип</button>
-                <button class="btn-secondary" type="button" data-act="delete">Удалить</button>
-            </div>
-            <input class="cr-search" id="crTypeFilter" type="search" placeholder="Фильтр по названию, префиксу, организации…">
-        </div>
-        <div class="cr-table-wrap cr-table-wrap--modal">
-            <table class="cr-table"><thead><tr><th>Организация</th><th>Наименование</th><th>Префикс</th><th>Последний №</th><th>Цифр</th><th>После номера</th><th>Год</th><th>Следующий номер</th></tr></thead><tbody id="crTypeBody"></tbody></table>
-        </div>
-        <p class="cr-hint">Номер собирается так: <b>Префикс</b> + порядковый номер с нулями слева + <b>После номера</b> + год (если отмечено).
-        Пример: префикс «ДП-», последний номер 16, цифр 4, после номера «/», год → следующий договор <b>ДП-0017/${new Date().getFullYear()}</b>.
-        «Выбрать без автонумерации» — тип запишется в договор, а номер введёшь вручную, счётчик не изменится.</p>`, '', { wide: true });
+// Contract kinds are one shared list (counterparty_id = 0); older per-organization types stay only on old contracts.
+const crKinds = () => crState.docTypes.filter(t => !Number(t.counterparty_id));
+const crOwnOrgs = () => crState.counterparties.filter(p => Number(p.is_own));
 
-    const field = id => modal.querySelector(`#${id}`);
-    const formValues = () => ({
-        name: field('crTypeName').value.trim(),
-        prefix: field('crTypePrefix').value,
-        counter: Number(field('crTypeCounter').value || 0),
-        digits: Number(field('crTypeDigits').value || 0),
-        postfix: field('crTypePostfix').value,
-        add_year: field('crTypeYear').checked ? 1 : 0,
-        counterparty_id: Number(field('crTypeCounterparty').value || 0),
-    });
-    const updatePreview = () => {
-        const values = formValues();
-        field('crTypePreview').textContent = crFormatNumber(values, values.counter + 1);
-        field('crTypeWarn').textContent = /\d$/.test(values.prefix) ? 'Префикс заканчивается цифрой — она слипнется с номером. Номер ставится сам, в префикс его не пиши.' : '';
+function crKindOptions(selectedId) {
+    return `<option value="0">— выбери вид договора —</option>` + crKinds().map(t =>
+        `<option value="${t.id}" ${Number(selectedId) === Number(t.id) ? 'selected' : ''}>${crEsc(t.name)} (${crEsc(String(t.prefix || '').replace(/-$/, ''))})</option>`).join('');
+}
+
+function crOrgOptions(selectedId) {
+    return `<option value="0">— выбери организацию —</option>` + crOwnOrgs().map(p =>
+        `<option value="${p.id}" ${Number(selectedId) === Number(p.id) ? 'selected' : ''}>${crEsc(p.short_name || p.name)}</option>`).join('');
+}
+
+// Small form for a new contract kind: name + prefix. Calls onDone(newId) after saving.
+function crAddKind(onDone) {
+    const modal = crModal('Новый вид договора', `
+        <div class="cr-form-grid cr-form-grid--2">
+            <label class="cr-span-2">Наименование вида<input class="cr-input" id="crKindName" placeholder="Например: Договор аренды"></label>
+            <label>Префикс номера<input class="cr-input" id="crKindPrefix" placeholder="ДА" maxlength="12"></label>
+        </div>
+        <p class="cr-hint">Префикс — буквы перед номером. Номер ставится сам: у каждой нашей организации свой счётчик, например ДА-41.</p>`,
+        `<button class="btn-secondary" type="button" data-act="cancel">Отмена</button><button class="btn-primary" type="button" data-act="ok">Добавить</button>`);
+    modal.querySelector('#crKindName').focus();
+    modal.querySelector('[data-act="cancel"]').onclick = () => modal.closeModal();
+    modal.querySelector('[data-act="ok"]').onclick = async () => {
+        const name = modal.querySelector('#crKindName').value.trim();
+        let prefix = modal.querySelector('#crKindPrefix').value.trim().toUpperCase();
+        if (!name || !prefix) return customAlert('Укажи наименование и префикс.');
+        if (!/[-/.]$/.test(prefix)) prefix += '-';
+        const res = await apiCall('/cr/doc_types', 'POST', { name, prefix, counter: 0, digits: 0, postfix: '', add_year: 0, counterparty_id: 0 });
+        if (crFail(res)) return customAlert(crErrorText(res, 'Не удалось добавить вид договора.'));
+        modal.closeModal();
+        await crLoadDocTypes();
+        showToast('Виды договоров', 'Вид добавлен');
+        if (onDone) onDone(res.id);
     };
-    const renderRows = () => {
-        const filter = field('crTypeFilter').value.trim().toLowerCase();
-        const rows = crState.docTypes.filter(t => !filter || `${t.name} ${t.prefix} ${t.counterparty_name}`.toLowerCase().includes(filter));
-        field('crTypeBody').innerHTML = rows.length ? rows.map(t => `
-            <tr class="${t.id === editingId ? 'cr-row--selected' : ''}" data-id="${t.id}">
-                <td>${crEsc(t.counterparty_name)}</td><td>${crEsc(t.name)}</td><td>${crEsc(t.prefix)}</td><td>${t.counter}</td><td>${t.digits}</td>
-                <td>${crEsc(t.postfix)}</td><td>${Number(t.add_year) ? 'да' : ''}</td><td><strong>${crEsc(t.next_number)}</strong></td>
-            </tr>`).join('') : '<tr><td colspan="8" class="cr-empty">Типов пока нет. Заполни форму сверху и нажми «Сохранить».</td></tr>';
-        field('crTypeBody').querySelectorAll('tr[data-id]').forEach(row => {
-            const type = crState.docTypes.find(t => t.id === Number(row.dataset.id));
-            row.onclick = () => fill(type);
-            row.ondblclick = () => { if (onPick) { modal.closeModal(); onPick(type, false); } };
+}
+
+async function crOpenDocTypes() {
+    await Promise.all([crLoadDocTypes(), crLoadCounterparties()]);
+    const modal = crModal('Виды договоров и нумерация', `
+        <p class="cr-hint">Вид договора выбирают из этого списка при создании договора — так все оформляют одинаково.
+        Номер ставится сам: префикс вида + следующий номер <b>нашей организации</b>. У каждой организации свой счётчик, общий для всех видов
+        (например, у ЕТС КОРДА: ДПП-39, затем ДТТ-40).</p>
+        <div class="cr-section-title">Виды договоров</div>
+        <div class="cr-toolbar-group"><button class="btn-primary" type="button" data-act="add-kind">+ Добавить вид</button></div>
+        <div class="cr-table-wrap cr-table-wrap--modal">
+            <table class="cr-table"><thead><tr><th>Наименование</th><th>Префикс</th><th></th></tr></thead><tbody id="crKindBody"></tbody></table>
+        </div>
+        <div class="cr-section-title">Счётчики наших организаций</div>
+        <div class="cr-toolbar-group"><button class="btn-secondary" type="button" data-act="add-own">+ Добавить нашу организацию</button></div>
+        <div class="cr-table-wrap cr-table-wrap--modal">
+            <table class="cr-table"><thead><tr><th>Организация</th><th>Последний выданный номер</th><th>Следующий номер</th><th></th></tr></thead><tbody id="crOrgBody"></tbody></table>
+        </div>`, '', { wide: true });
+    const render = () => {
+        const kinds = crKinds();
+        modal.querySelector('#crKindBody').innerHTML = kinds.length ? kinds.map(t => `
+            <tr><td>${crEsc(t.name)}</td><td><strong>${crEsc(t.prefix)}</strong></td>
+            <td class="cr-actions"><button type="button" data-rename="${t.id}">Изменить</button><button type="button" class="cr-link-danger" data-del="${t.id}">Удалить</button></td></tr>`).join('')
+            : '<tr><td colspan="3" class="cr-empty">Видов пока нет. Нажми «+ Добавить вид».</td></tr>';
+        const orgs = crOwnOrgs();
+        const example = kinds[0] || { prefix: '' };
+        modal.querySelector('#crOrgBody').innerHTML = orgs.length ? orgs.map(p => `
+            <tr><td>${crEsc(p.short_name || p.name)}</td>
+            <td><input class="cr-input cr-input--narrow" type="number" min="0" data-counter="${p.id}" value="${Number(p.contract_counter || 0)}"></td>
+            <td>${Number(p.contract_counter || 0) + 1} <span class="cr-muted">(например, ${crEsc(example.prefix)}${Number(p.contract_counter || 0) + 1})</span></td>
+            <td class="cr-actions"><button type="button" data-save-counter="${p.id}">Сохранить</button></td></tr>`).join('')
+            : '<tr><td colspan="4" class="cr-empty">Наших организаций нет. Добавь её кнопкой выше или отметь «Наша организация» в карточке контрагента.</td></tr>';
+        modal.querySelectorAll('[data-del]').forEach(btn => btn.onclick = async () => {
+            if (!(await customConfirm('Удалить вид договора?'))) return;
+            const res = await apiCall(`/cr/doc_types/${btn.dataset.del}`, 'DELETE');
+            if (crFail(res)) return customAlert(crErrorText(res, 'Не удалось удалить вид.'));
+            await crLoadDocTypes();
+            render();
+        });
+        modal.querySelectorAll('[data-rename]').forEach(btn => btn.onclick = async () => {
+            const type = crState.docTypes.find(t => t.id === Number(btn.dataset.rename));
+            const name = await crPromptName('Наименование вида', type.name);
+            if (name === null || !name) return;
+            const prefix = await crPromptName('Префикс номера', type.prefix);
+            if (prefix === null || !prefix) return;
+            const res = await apiCall(`/cr/doc_types/${type.id}`, 'PUT', { ...type, name, prefix });
+            if (crFail(res)) return customAlert(crErrorText(res, 'Не удалось сохранить вид.'));
+            await crLoadDocTypes();
+            render();
+        });
+        modal.querySelectorAll('[data-save-counter]').forEach(btn => btn.onclick = async () => {
+            const id = Number(btn.dataset.saveCounter);
+            const counter = Number(modal.querySelector(`[data-counter="${id}"]`).value || 0);
+            const res = await apiCall(`/cr/counterparties/${id}/counter`, 'PUT', { counter });
+            if (crFail(res)) return customAlert(crErrorText(res, 'Не удалось сохранить счётчик.'));
+            await crLoadCounterparties();
+            render();
+            showToast('Нумерация', 'Счётчик сохранён');
         });
     };
-    const fill = type => {
-        editingId = type ? type.id : 0;
-        field('crTypeName').value = type?.name || '';
-        field('crTypePrefix').value = type?.prefix || '';
-        field('crTypeCounter').value = type?.counter || 0;
-        field('crTypeDigits').value = type ? type.digits : 4;
-        field('crTypePostfix').value = type ? type.postfix : '/';
-        field('crTypeYear').checked = type ? !!Number(type.add_year) : true;
-        const own = crState.counterparties.filter(p => Number(p.is_own));
-        field('crTypeCounterparty').innerHTML = crCounterpartyOptions(type ? type.counterparty_id : (own.length === 1 ? own[0].id : 0), '— выбери организацию —', true);
-        updatePreview();
-        renderRows();
-    };
-    ['crTypeName', 'crTypePrefix', 'crTypeCounter', 'crTypeDigits', 'crTypePostfix', 'crTypeYear'].forEach(id => field(id).addEventListener('input', updatePreview));
-    field('crTypeFilter').addEventListener('input', renderRows);
-    const reload = async () => { await crLoadDocTypes(); renderRows(); };
-    modal.querySelector('[data-act="add-own"]').onclick = () => crOpenCounterparty(0, async newId => {
-        await crLoadCounterparties();
-        field('crTypeCounterparty').innerHTML = crCounterpartyOptions(newId, '— выбери организацию —', true);
-    }, { is_own: 1 });
-    // One «Сохранить»: a new type when nothing is selected, otherwise the selected one is updated.
-    modal.querySelector('[data-act="save"]').onclick = async () => {
-        const values = formValues();
-        if (!values.counterparty_id) return customAlert('Выбери нашу организацию. Если её нет в списке — нажми «+ Добавить».');
-        if (!values.name) return customAlert('Укажи наименование типа документа.');
-        const res = await apiCall(editingId ? `/cr/doc_types/${editingId}` : '/cr/doc_types', editingId ? 'PUT' : 'POST', values);
-        if (crFail(res)) return customAlert(crErrorText(res, 'Не удалось сохранить тип.'));
-        const wasNew = !editingId;
-        if (wasNew) editingId = res.id;
-        await reload();
-        showToast('Типы документов', wasNew ? 'Тип добавлен' : 'Изменения сохранены');
-    };
-    modal.querySelector('[data-act="delete"]').onclick = async () => {
-        if (!editingId) return customAlert('Выбери тип в таблице.');
-        if (!(await customConfirm('Удалить выбранный тип документа?'))) return;
-        const res = await apiCall(`/cr/doc_types/${editingId}`, 'DELETE');
-        if (crFail(res)) return customAlert(crErrorText(res, 'Не удалось удалить тип.'));
-        fill(null);
-        await reload();
-    };
-    modal.querySelector('[data-act="clear"]').onclick = () => fill(null);
-    const pick = manual => {
-        const type = crState.docTypes.find(t => t.id === editingId);
-        if (!type) return customAlert('Выбери тип в таблице.');
-        modal.closeModal();
-        onPick(type, manual);
-    };
-    modal.querySelector('[data-act="pick"]')?.addEventListener('click', () => pick(false));
-    modal.querySelector('[data-act="pick-manual"]')?.addEventListener('click', () => pick(true));
-    fill(null);
+    modal.querySelector('[data-act="add-kind"]').onclick = () => crAddKind(render);
+    modal.querySelector('[data-act="add-own"]').onclick = () => crOpenCounterparty(0, async () => { await crLoadCounterparties(); render(); }, { is_own: 1 });
+    render();
 }
 
 // ---------- create ----------
 
 async function crOpenCreate() {
-    await crLoadDocTypes();
-    let picked = null;
-    let noAutonumber = false;
-    const modal = crModal('Номер документа', `
+    await Promise.all([crLoadDocTypes(), crLoadCounterparties()]);
+    const orgs = crOwnOrgs();
+    const modal = crModal('Новый договор', `
         <div class="cr-form-grid cr-form-grid--2">
-            <label class="cr-span-2">Тип документа
-                <span class="cr-input-row"><input class="cr-input" id="crNewType" readonly placeholder="Не выбран"><button class="btn-secondary" type="button" data-act="type">Выбрать</button></span>
+            <label class="cr-span-2">Наша организация<select class="cr-input" id="crNewOrg">${crOrgOptions(orgs.length === 1 ? orgs[0].id : 0)}</select></label>
+            <label class="cr-span-2">Вид договора
+                <span class="cr-input-row"><select class="cr-input" id="crNewKind">${crKindOptions(0)}</select><button class="btn-secondary" type="button" data-act="add-kind">+ Добавить</button></span>
             </label>
-            <label class="cr-span-2">Номер<input class="cr-input" id="crNewNumber" placeholder="Подставится по типу документа или введи вручную"></label>
+            <label class="cr-span-2">Номер<input class="cr-input" id="crNewNumber" readonly placeholder="Выбери организацию и вид — номер поставится сам"></label>
+            <label class="cr-check cr-span-2"><input type="checkbox" id="crNewManual"> Ввести номер вручную (счётчик не изменится)</label>
         </div>
-        <p class="cr-hint" id="crNewHint">После «Продолжить» откроется карточка договора. Тип документа — ваш справочник для классификации и автонумерации. Номер и тип можно поменять позже.</p>`,
+        <p class="cr-hint">После «Продолжить» откроется карточка договора. Номер = префикс вида + следующий номер нашей организации. Номер и вид можно поменять позже.</p>`,
         `<button class="btn-secondary" type="button" data-act="cancel">Отмена</button>
-         <button class="btn-secondary" type="button" data-act="random">Случайный номер</button>
          <button class="btn-primary" type="button" data-act="ok">Продолжить</button>`);
-    const setType = (type, manual = false) => {
-        picked = type;
-        noAutonumber = manual;
-        modal.querySelector('#crNewType').value = type ? `${type.name}${manual ? ' (без автонумерации)' : ''}` : '';
-        const numberInput = modal.querySelector('#crNewNumber');
-        numberInput.value = type && !manual ? crFormatNumber(type, Number(type.counter || 0) + 1) : '';
-        if (manual) numberInput.focus();
+    const orgSelect = modal.querySelector('#crNewOrg');
+    const kindSelect = modal.querySelector('#crNewKind');
+    const numberInput = modal.querySelector('#crNewNumber');
+    const manualBox = modal.querySelector('#crNewManual');
+    const refresh = () => {
+        const manual = manualBox.checked;
+        numberInput.readOnly = !manual;
+        if (manual) return numberInput.focus();
+        const kind = crState.docTypes.find(t => t.id === Number(kindSelect.value));
+        const org = crState.counterparties.find(p => p.id === Number(orgSelect.value));
+        numberInput.value = kind && org ? crFormatNumber(kind, Number(org.contract_counter || 0) + 1) : '';
     };
-    if (crState.docTypes.length === 1) setType(crState.docTypes[0]);
-    modal.querySelector('[data-act="type"]').onclick = () => crOpenDocTypes(setType);
+    [orgSelect, kindSelect, manualBox].forEach(el => el.addEventListener('change', refresh));
+    modal.querySelector('[data-act="add-kind"]').onclick = () => crAddKind(newId => { kindSelect.innerHTML = crKindOptions(newId); refresh(); });
     modal.querySelector('[data-act="cancel"]').onclick = () => modal.closeModal();
-    const submit = async random => {
+    modal.querySelector('[data-act="ok"]').onclick = async () => {
+        const orgId = Number(orgSelect.value);
+        const kindId = Number(kindSelect.value);
+        const manual = manualBox.checked;
+        const number = numberInput.value.trim();
+        if (!orgId) return customAlert('Выбери нашу организацию.');
+        if (!kindId) return customAlert('Выбери вид договора. Если нужного нет — нажми «+ Добавить».');
+        if (manual && !number) return customAlert('Введи номер договора.');
         const folderId = /^\d+$/.test(String(crState.folder)) ? Number(crState.folder) : 0;
-        const number = modal.querySelector('#crNewNumber').value.trim();
-        if (noAutonumber && !number && !random) return customAlert('Введи номер договора вручную.');
         const res = await apiCall('/cr/contracts', 'POST', {
-            doc_type_id: picked ? picked.id : 0,
-            number,
-            random: random ? 1 : 0,
-            no_autonumber: noAutonumber ? 1 : 0,
-            folder_id: folderId,
+            doc_type_id: kindId, org_id: orgId, number, no_autonumber: manual ? 1 : 0, folder_id: folderId,
         });
         if (crFail(res)) return customAlert(crErrorText(res, 'Не удалось создать договор.'));
         modal.closeModal();
         await renderContractRegistry();
         crOpenCard(res.id);
     };
-    modal.querySelector('[data-act="ok"]').onclick = () => submit(false);
-    modal.querySelector('[data-act="random"]').onclick = () => submit(true);
+    refresh();
 }
 
 // ---------- contract card ----------
@@ -807,7 +797,7 @@ function crRenderCard() {
     else if (section === 'files') body.innerHTML = crFilesSectionHtml(contract);
     else if (section === 'profit') body.innerHTML = crProfitHtml(contract);
     else if (section === 'charts') { body.innerHTML = crChartsHtml(); crDrawCharts(contract); }
-    else if (CR_ITEM_SECTIONS[section]) body.innerHTML = crItemSectionHtml(contract, section) + (section === 'specs' ? crFileBlockHtml(contract, 'specs') : '');
+    else if (CR_ITEM_SECTIONS[section]) body.innerHTML = crItemSectionHtml(contract, section) + (section === 'specs' ? crOrphanSpecFilesHtml(contract) : '');
     if (contract.access_level !== 'edit') body.querySelectorAll('input:not(.cr-keep), select, textarea, button:not(.cr-keep)').forEach(el => { el.disabled = true; });
 }
 
@@ -838,7 +828,7 @@ function crParamInput(param, value) {
 }
 
 function crMainSectionHtml(c) {
-    const typeOptions = [['0', '— не выбран —'], ...crState.docTypes.map(t => [String(t.id), t.name])];
+    const typeOptions = [['0', '— не выбран —'], ...crState.docTypes.filter(t => !Number(t.counterparty_id) || t.id === Number(c.doc_type_id)).map(t => [String(t.id), t.name])];
     const folderOptions = [['0', 'Все (без папки)'], ...crState.meta.folders.map(f => [String(f.id), f.name])];
     const currencyOptions = [['RUB', 'рубль'], ['USD', 'доллар США'], ['EUR', 'евро'], ['CNY', 'юань'], ['KZT', 'тенге']];
     const custom = c.custom || {};
@@ -873,7 +863,7 @@ function crMainSectionHtml(c) {
         <div class="cr-form-grid">
             <label>Ответственный исполнитель<select class="cr-input" data-field="responsible_email">${crUserOptions(c.responsible_email, c.responsible && !c.responsible_email ? `— ${c.responsible} (не сотрудник, выбери) —` : '— не выбран —')}</select></label>
             <label>Инициатор<select class="cr-input" data-field="initiator_email">${crUserOptions(c.initiator_email, c.initiator && !c.initiator_email ? `— ${c.initiator} (не сотрудник, выбери) —` : '— не выбран —')}</select></label>
-            ${crSelect('Тип договора', 'doc_type_id', c.doc_type_id || 0, typeOptions)}
+            ${crSelect('Вид договора', 'doc_type_id', c.doc_type_id || 0, typeOptions)}
             ${crSelect('Папка', 'folder_id', c.folder_id || 0, folderOptions)}
             ${crSelect('Вид договора', 'kind', c.kind || 'other', [['other', 'Другой'], ['expense', 'Расходный'], ['income', 'Доходный']])}
             ${crField('Тендер', 'tender', c.tender)}
@@ -1079,20 +1069,21 @@ function crItemSectionHtml(contract, section) {
     return `
         <div class="cr-section-title">${schema.title}</div>
         ${accessHint}
-        <div class="cr-form-grid cr-item-form">${schema.cols.map(col => crItemInput(col, values[col[0]])).join('')}</div>
+        <div class="cr-form-grid cr-item-form">${schema.cols.map(col => crItemInput(col, values[col[0]])).join('')}${section === 'specs' ? `<label class="cr-span-2">Файл${editing ? ' (добавится к уже прикреплённым)' : ''}<input class="cr-input" type="file" id="crItemFile" multiple></label>` : ''}</div>
         <div class="cr-toolbar-group">
             <button class="btn-primary" type="button" onclick="crSaveItem('${section}')">${editing ? 'Сохранить строку' : 'Добавить'}</button>
             ${editing ? `<button class="btn-secondary" type="button" onclick="crCancelItemEdit()">Отмена</button>` : ''}
             <button class="btn-secondary cr-keep" type="button" onclick="crExportItems('${section}')">Excel</button>
         </div>
         <div class="cr-table-wrap">
-            <table class="cr-table"><thead><tr><th>№</th>${schema.cols.map(c => `<th>${c[1]}</th>`).join('')}<th>Добавил</th><th></th></tr></thead>
+            <table class="cr-table"><thead><tr><th>№</th>${schema.cols.map(c => `<th>${c[1]}</th>`).join('')}${section === 'specs' ? '<th>Файл</th>' : ''}<th>Добавил</th><th></th></tr></thead>
             <tbody>${rows.length ? rows.map((r, i) => `
                 <tr class="${editing && editing.id === r.id ? 'cr-row--selected' : ''}" ondblclick="crEditItem('${section}', ${r.id})">
                     <td>${i + 1}</td>${schema.cols.map(c => `<td class="${c[2] === 'money' ? 'cr-num' : ''}">${crItemCell(c, r[c[0]])}</td>`).join('')}
+                    ${section === 'specs' ? `<td class="cr-wrap">${crItemFilesHtml(contract, r.id)}</td>` : ''}
                     <td class="cr-muted">${crEsc(r.created_by)}</td>
                     <td class="cr-actions"><button type="button" onclick="crEditItem('${section}', ${r.id})">Изменить</button><button type="button" class="cr-link-danger" onclick="crDeleteItem(${r.id})">Удалить</button></td>
-                </tr>`).join('') : `<tr><td colspan="${schema.cols.length + 3}" class="cr-empty">Записей нет.</td></tr>`}</tbody></table>
+                </tr>`).join('') : `<tr><td colspan="${schema.cols.length + (section === 'specs' ? 4 : 3)}" class="cr-empty">Записей нет.</td></tr>`}</tbody></table>
         </div>
         ${totals ? `<div class="cr-footer">${totals}</div>` : ''}`;
 }
@@ -1114,18 +1105,46 @@ async function crSaveItem(section) {
         const col = CR_ITEM_SECTIONS[section].cols.find(c => c[0] === el.dataset.item);
         data[el.dataset.item] = col && col[2] === 'money' && el.value !== '' ? Number(el.value) : el.value.trim();
     });
-    if (!Object.values(data).some(v => v !== '' && v !== undefined)) return customAlert('Заполни хотя бы одно поле.');
+    const hasFile = !!body.querySelector('#crItemFile')?.files?.length;
+    if (!hasFile && !Object.values(data).some(v => v !== '' && v !== undefined)) return customAlert('Заполни хотя бы одно поле.');
     const editing = crState.editingItem && crState.editingItem.section === section ? crState.editingItem : null;
     const res = editing
         ? await apiCall(`/cr/items/${editing.id}`, 'PUT', { data })
         : await apiCall(`/cr/contracts/${crState.card.id}/items`, 'POST', { section, data });
     if (crFail(res)) return customAlert(crErrorText(res, 'Не удалось сохранить запись.'));
+    const fileInput = body.querySelector('#crItemFile');
+    const itemId = editing ? editing.id : res.id;
+    for (const file of [...(fileInput?.files || [])]) {
+        const form = new FormData();
+        form.append('file', file);
+        form.append('title', [data.kind, data.number ? `№ ${data.number}` : '', data.date ? `от ${crDate(data.date)}` : ''].filter(Boolean).join(' '));
+        form.append('section', section);
+        form.append('item_id', String(itemId));
+        const up = await apiCall(`/cr/contracts/${crState.card.id}/files`, 'POST', form);
+        if (crFail(up)) customAlert(`${file.name}: ${crErrorText(up, 'не загрузился')}`);
+    }
     crState.editingItem = null;
     crReloadCard();
 }
 
+function crItemFilesHtml(contract, itemId) {
+    return contract.files.filter(f => Number(f.item_id) === Number(itemId)).map(f =>
+        `<div><a href="${crEsc(f.file_url)}" target="_blank" rel="noopener">${crEsc(f.filename)}</a> <button type="button" class="cr-link-danger" onclick="crDeleteFile(${f.id})">убрать</button></div>`).join('') || '<span class="cr-muted">—</span>';
+}
+
+// Spec files uploaded before files were attached to rows: still visible, can be removed.
+function crOrphanSpecFilesHtml(contract) {
+    const files = contract.files.filter(f => f.section === 'specs' && !Number(f.item_id));
+    if (!files.length) return '';
+    return `<div class="cr-section-title">Файлы без строки спецификации</div>
+        <p class="cr-muted">Загружены отдельно от строк. Новые файлы прикрепляй в форме строки — поле «Файл».</p>
+        <div class="cr-table-wrap"><table class="cr-table"><thead><tr><th>Название</th><th>Файл</th><th>Дата</th><th></th></tr></thead><tbody>${files.map(f => `
+            <tr><td class="cr-wrap"><a href="${crEsc(f.file_url)}" target="_blank" rel="noopener">${crEsc(f.title || f.filename)}</a></td><td class="cr-wrap">${crEsc(f.filename)}</td>
+            <td>${new Date(f.created_at * 1000).toLocaleString('ru-RU')}</td><td><button class="cr-link-danger" type="button" onclick="crDeleteFile(${f.id})">Удалить</button></td></tr>`).join('')}</tbody></table></div>`;
+}
+
 async function crDeleteItem(itemId) {
-    if (!(await customConfirm('Удалить запись?'))) return;
+    if (!(await customConfirm('Удалить запись? Прикреплённые файлы останутся в разделе ниже.'))) return;
     const res = await apiCall(`/cr/items/${itemId}`, 'DELETE');
     if (crFail(res)) return customAlert(crErrorText(res, 'Не удалось удалить запись.'));
     crState.editingItem = null;
@@ -1404,19 +1423,74 @@ async function crDeleteApproval(approvalId) {
 async function crOpenApprovalTemplates() {
     const res = await apiCall('/cr/approval_templates');
     const templates = crFail(res) ? [] : res;
+    const inCard = !!crState.card;
+    let editingId = 0;
+    let people = [];
     const modal = crModal('Шаблоны листа согласования', `
-        <p class="cr-hint">Шаблон — готовый список согласующих (например: юрист → бухгалтерия → директор). Применение добавит их всех в этот договор.</p>
+        <p class="cr-hint">Шаблон — готовый список согласующих по порядку (например: юрист → бухгалтерия → директор). «Применить» добавит их всех в этот договор.</p>
         <div class="cr-table-wrap cr-table-wrap--modal">
             <table class="cr-table"><thead><tr><th>Шаблон</th><th>Согласующие</th><th></th></tr></thead>
             <tbody>${templates.length ? templates.map(t => `
                 <tr><td><strong>${crEsc(t.name)}</strong></td><td class="cr-wrap">${t.rows.map(r => crEsc([r.approver, r.position].filter(Boolean).join(', '))).join(' → ')}</td>
-                <td class="cr-actions"><button type="button" data-apply="${t.id}">Применить</button><button type="button" class="cr-link-danger" data-del="${t.id}">Удалить</button></td></tr>`).join('')
-                : '<tr><td colspan="3" class="cr-empty">Шаблонов пока нет.</td></tr>'}</tbody></table>
+                <td class="cr-actions">${inCard ? `<button type="button" data-apply="${t.id}">Применить</button>` : ''}<button type="button" data-edit="${t.id}">Изменить</button><button type="button" class="cr-link-danger" data-del="${t.id}">Удалить</button></td></tr>`).join('')
+                : '<tr><td colspan="3" class="cr-empty">Шаблонов пока нет. Создай первый ниже.</td></tr>'}</tbody></table>
         </div>
+        ${inCard ? '<label class="cr-form-label">Срок согласования для применяемого шаблона<input class="cr-input cr-input--narrow" type="date" id="crTplDue"></label>' : ''}
+        <div class="cr-section-title" id="crTplTitle">Новый шаблон</div>
         <div class="cr-form-grid cr-form-grid--2">
-            <label>Срок согласования для применяемого шаблона<input class="cr-input" type="date" id="crTplDue"></label>
-            <label>Сохранить текущий лист как шаблон<span class="cr-input-row"><input class="cr-input" id="crTplName" placeholder="Название шаблона"><button class="btn-secondary" type="button" data-act="save">Сохранить</button></span></label>
+            <label class="cr-span-2">Название шаблона<input class="cr-input" id="crTplName" placeholder="Например: Договор продажи — стандарт"></label>
+            <label class="cr-span-2">Добавить сотрудника
+                <span class="cr-input-row"><select class="cr-input" id="crTplUser">${crUserOptions('', '— выбери сотрудника —')}</select><button class="btn-secondary" type="button" data-act="add-user">+ Добавить</button></span>
+            </label>
+        </div>
+        <ol class="cr-tpl-people" id="crTplPeople"></ol>
+        <div class="cr-toolbar-group">
+            <button class="btn-primary" type="button" data-act="save">Сохранить шаблон</button>
+            <button class="btn-secondary" type="button" data-act="new">Очистить</button>
+            ${inCard ? '<button class="btn-secondary" type="button" data-act="from-card">Взять согласующих из этого договора</button>' : ''}
         </div>`, '', { wide: true });
+    const userName = email => { const u = crState.users.find(x => String(x.email).toLowerCase() === email); return u ? crUserLabel(u) : email; };
+    const renderPeople = () => {
+        modal.querySelector('#crTplPeople').innerHTML = people.length ? people.map((email, i) => `
+            <li><span>${crEsc(userName(email))}</span>
+                <button type="button" data-up="${i}" ${i ? '' : 'disabled'} title="Выше">↑</button>
+                <button type="button" data-down="${i}" ${i < people.length - 1 ? '' : 'disabled'} title="Ниже">↓</button>
+                <button type="button" class="cr-link-danger" data-remove="${i}">Убрать</button></li>`).join('')
+            : '<li class="cr-muted">Сотрудники не добавлены.</li>';
+        modal.querySelectorAll('[data-remove]').forEach(b => b.onclick = () => { people.splice(Number(b.dataset.remove), 1); renderPeople(); });
+        modal.querySelectorAll('[data-up]').forEach(b => b.onclick = () => { const i = Number(b.dataset.up); [people[i - 1], people[i]] = [people[i], people[i - 1]]; renderPeople(); });
+        modal.querySelectorAll('[data-down]').forEach(b => b.onclick = () => { const i = Number(b.dataset.down); [people[i + 1], people[i]] = [people[i], people[i + 1]]; renderPeople(); });
+    };
+    const edit = template => {
+        editingId = template ? template.id : 0;
+        people = template ? template.rows.map(r => String(r.approver_email || '').toLowerCase()).filter(Boolean) : [];
+        modal.querySelector('#crTplName').value = template ? template.name : '';
+        modal.querySelector('#crTplTitle').textContent = template ? `Изменение шаблона «${template.name}»` : 'Новый шаблон';
+        renderPeople();
+    };
+    modal.querySelector('[data-act="add-user"]').onclick = () => {
+        const email = modal.querySelector('#crTplUser').value;
+        if (!email) return customAlert('Выбери сотрудника.');
+        if (people.includes(email)) return customAlert('Этот сотрудник уже в шаблоне.');
+        people.push(email);
+        renderPeople();
+    };
+    modal.querySelector('[data-act="new"]').onclick = () => edit(null);
+    modal.querySelector('[data-act="from-card"]')?.addEventListener('click', () => {
+        crState.card.approvals.map(a => String(a.approver_email || '').toLowerCase()).filter(Boolean).forEach(email => { if (!people.includes(email)) people.push(email); });
+        renderPeople();
+    });
+    modal.querySelector('[data-act="save"]').onclick = async () => {
+        const name = modal.querySelector('#crTplName').value.trim();
+        if (!name) return customAlert('Укажи название шаблона.');
+        if (!people.length) return customAlert('Добавь в шаблон хотя бы одного сотрудника.');
+        const r = await apiCall('/cr/approval_templates', 'POST', { id: editingId, name, emails: people });
+        if (crFail(r)) return customAlert(crErrorText(r, 'Не удалось сохранить шаблон.'));
+        modal.closeModal();
+        showToast('Согласования', 'Шаблон сохранён');
+        crOpenApprovalTemplates();
+    };
+    modal.querySelectorAll('[data-edit]').forEach(btn => btn.onclick = () => edit(templates.find(t => t.id === Number(btn.dataset.edit))));
     modal.querySelectorAll('[data-apply]').forEach(btn => btn.onclick = async () => {
         const r = await apiCall(`/cr/contracts/${crState.card.id}/approvals/apply_template`, 'POST', { template_id: Number(btn.dataset.apply), due_date: modal.querySelector('#crTplDue').value });
         if (crFail(r)) return customAlert(crErrorText(r, 'Не удалось применить шаблон.'));
@@ -1429,15 +1503,7 @@ async function crOpenApprovalTemplates() {
         modal.closeModal();
         crOpenApprovalTemplates();
     });
-    modal.querySelector('[data-act="save"]').onclick = async () => {
-        const name = modal.querySelector('#crTplName').value.trim();
-        if (!name) return customAlert('Укажи название шаблона.');
-        const r = await apiCall('/cr/approval_templates', 'POST', { name, contract_id: crState.card.id });
-        if (crFail(r)) return customAlert(crErrorText(r, 'Не удалось сохранить шаблон.'));
-        modal.closeModal();
-        showToast('Согласования', 'Шаблон сохранён');
-        crOpenApprovalTemplates();
-    };
+    renderPeople();
 }
 
 function crExportApprovals() {

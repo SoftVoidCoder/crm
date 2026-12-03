@@ -6701,3 +6701,20 @@ html body .app-layout > .main-wrapper > .topbar .topbar-logout-button:hover {
 .admin-table td.admin-person-cell { height: auto !important; max-height: none !important; overflow: visible !important; white-space: normal !important; }
 .admin-person-fields { display: grid; gap: 6px; min-width: 240px; }
 .admin-person-fields .auth-input { height: 34px !important; min-height: 0 !important; padding: 4px 10px !important; font-size: 13px !important; }
+
+/* Light sidebar: the dark one was hard to read. */
+:root {
+    --sidebar-bg: #ffffff;
+    --sidebar-text: #1f2a33;
+    --sidebar-muted: #6b7785;
+}
+.sidebar,
+.krd-shell-sidebar { border-right: 1px solid var(--border) !important; scrollbar-color: #cbd3d9 transparent; }
+.sidebar-logo,
+.krd-shell-sidebar__brand { color: #0f172a !important; border-bottom-color: var(--border) !important; }
+.krd-shell-sidebar__brand-icon { color: #0f766e !important; }
+.nav-item svg { color: #5b6b78 !important; }
+.nav-item:hover { color: #0f172a !important; background: #eef2f4 !important; }
+.nav-item.active { color: #0f766e !important; background: #e3f3f1 !important; font-weight: 600 !important; }
+.nav-item.active svg { color: #0f766e !important; }
+.mobile-menu-btn { color: #0f172a !important; border-color: var(--border) !important; }

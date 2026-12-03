@@ -791,12 +791,23 @@ def create_contract(request: Request, payload: dict = Body(...)):
             if not row:
                 return {"error": "doc_type_not_found", "message": "Тип документа не найден."}
             doc_type = dict(row)
+        # The running number belongs to our organization (shared by all kinds); old per-type counters remain for types without one.
+        org_id = _int(payload.get("org_id")) or _int((doc_type or {}).get("counterparty_id"))
+        org = None
+        if org_id:
+            org = c.execute("SELECT id, contract_counter FROM cr_counterparties WHERE id=? AND is_own=1 FOR UPDATE", (org_id,)).fetchone()
+            if not org:
+                return {"error": "org_not_found", "message": "Выбери нашу организацию."}
+        last = _int(org["contract_counter"]) if org else _int((doc_type or {}).get("counter"))
         if payload.get("random"):
             number = f"{(doc_type or {}).get('prefix') or ''}{random.randint(100000, 999999)}"
-        elif doc_type and not _int(payload.get("no_autonumber")) and (not number or number == format_contract_number(doc_type, _int(doc_type["counter"]) + 1)):
-            seq_no = _int(doc_type["counter"]) + 1
+        elif doc_type and not _int(payload.get("no_autonumber")) and (not number or number == format_contract_number(doc_type, last + 1)):
+            seq_no = last + 1
             number = format_contract_number(doc_type, seq_no)
-            c.execute("UPDATE cr_doc_types SET counter=?, updated_at=? WHERE id=?", (seq_no, now, type_id))
+            if org:
+                c.execute("UPDATE cr_counterparties SET contract_counter=?, updated_at=? WHERE id=?", (seq_no, now, org_id))
+            else:
+                c.execute("UPDATE cr_doc_types SET counter=?, updated_at=? WHERE id=?", (seq_no, now, type_id))
         if not number:
             return {"error": "number_required", "message": "Выбери тип документа или укажи номер."}
         c.execute(
@@ -807,10 +818,10 @@ def create_contract(request: Request, payload: dict = Body(...)):
             (type_id, _int(payload.get("folder_id")), number, seq_no, datetime.date.today().isoformat(), _text(actor.get("name"), 200), _text(actor.get("email")).lower(), actor.get("email", ""), actor.get("email", ""), now, now),
         )
         contract_id = c.lastrowid
-        if doc_type and _int(doc_type.get("counterparty_id")):
+        if org_id:
             c.execute(
                 "INSERT INTO cr_contract_parties (contract_id, counterparty_id, role, auto_mailing, created_at) VALUES (?, ?, ?, 0, ?)",
-                (contract_id, doc_type["counterparty_id"], "Наша организация", now),
+                (contract_id, org_id, "Наша организация", now),
             )
         conn.commit()
     finally:
@@ -844,7 +855,7 @@ def get_contract(contract_id: int, request: Request):
         contract["parties"] = _rows(c)
         c.execute("SELECT * FROM cr_approvals WHERE contract_id=? ORDER BY id", (contract_id,))
         contract["approvals"] = _rows(c)
-        c.execute("SELECT id, contract_id, title, section, filename, file_url, size_bytes, uploaded_by, created_at FROM cr_contract_files WHERE contract_id=? ORDER BY id DESC", (contract_id,))
+        c.execute("SELECT id, contract_id, item_id, title, section, filename, file_url, size_bytes, uploaded_by, created_at FROM cr_contract_files WHERE contract_id=? ORDER BY id DESC", (contract_id,))
         contract["files"] = _rows(c)
         c.execute("SELECT id, section, data_json, created_by, created_at FROM cr_items WHERE contract_id=? ORDER BY id", (contract_id,))
         items: dict[str, list] = {section: [] for section in ITEM_SECTIONS}
@@ -1029,6 +1040,8 @@ def delete_item(item_id: int, request: Request):
     conn = get_connection()
     try:
         conn.execute("DELETE FROM cr_items WHERE id=?", (item_id,))
+        # Keep the file itself: it moves to «файлы без строки» instead of disappearing with the row.
+        conn.execute("UPDATE cr_contract_files SET item_id=0 WHERE item_id=?", (item_id,))
         conn.commit()
     finally:
         conn.close()
@@ -1217,17 +1230,29 @@ def create_approval_template(request: Request, payload: dict = Body(...)):
     name = _text(payload.get("name"), 200)
     if not name:
         return {"error": "name_required", "message": "Укажи название шаблона."}
+    template_id = _int(payload.get("id"))
     conn = get_connection(row_factory=True)
     try:
         c = conn.cursor()
-        source = _rows(c.execute("SELECT approver, approver_email, department, position FROM cr_approvals WHERE contract_id=? AND COALESCE(approver_email, '') <> '' ORDER BY id", (_int(payload.get("contract_id")),)))
+        if isinstance(payload.get("emails"), list):
+            # Built in the template editor: approvers picked from users, in the given order.
+            source = []
+            for email in payload["emails"]:
+                person = _user(c, email)
+                if person and all(row["approver_email"] != person["email"].lower() for row in source):
+                    source.append({"approver": person["name"], "approver_email": person["email"].lower(), "department": person["department"], "position": person["position"]})
+        else:
+            source = _rows(c.execute("SELECT approver, approver_email, department, position FROM cr_approvals WHERE contract_id=? AND COALESCE(approver_email, '') <> '' ORDER BY id", (_int(payload.get("contract_id")),)))
         if not source:
-            return {"error": "empty", "message": "Лист согласования пуст — сохранять нечего."}
-        c.execute(
-            "INSERT INTO cr_approval_templates (name, rows_json, created_by, created_at) VALUES (?, ?, ?, ?)",
-            (name, json.dumps(source, ensure_ascii=False), actor.get("email", ""), int(time.time())),
-        )
-        template_id = c.lastrowid
+            return {"error": "empty", "message": "Добавь в шаблон хотя бы одного сотрудника."}
+        if template_id:
+            c.execute("UPDATE cr_approval_templates SET name=?, rows_json=? WHERE id=?", (name, json.dumps(source, ensure_ascii=False), template_id))
+        else:
+            c.execute(
+                "INSERT INTO cr_approval_templates (name, rows_json, created_by, created_at) VALUES (?, ?, ?, ?)",
+                (name, json.dumps(source, ensure_ascii=False), actor.get("email", ""), int(time.time())),
+            )
+            template_id = c.lastrowid
         conn.commit()
     finally:
         conn.close()
@@ -1271,6 +1296,11 @@ def apply_approval_template(contract_id: int, request: Request, payload: dict = 
 # ---------- files ----------
 
 def _extract_file_text(path: str, filename: str) -> str:
+    # PostgreSQL text cannot hold NUL bytes, and scanned PDFs often produce them.
+    return _extract_raw_file_text(path, filename).replace("\x00", "")
+
+
+def _extract_raw_file_text(path: str, filename: str) -> str:
     ext = os.path.splitext(filename)[1].lower()
     try:
         if ext in {".txt", ".csv", ".md"}:
@@ -1285,7 +1315,7 @@ def _extract_file_text(path: str, filename: str) -> str:
 
 
 @router.post("/api/cr/contracts/{contract_id}/files")
-async def upload_contract_file(contract_id: int, request: Request, file: UploadFile = File(...), title: str = Form(""), section: str = Form("files")):
+async def upload_contract_file(contract_id: int, request: Request, file: UploadFile = File(...), title: str = Form(""), section: str = Form("files"), item_id: int = Form(0)):
     actor, error = _edit_guard(request, contract_id=contract_id)
     if error:
         return error
@@ -1307,8 +1337,8 @@ async def upload_contract_file(contract_id: int, request: Request, file: UploadF
     try:
         c = conn.cursor()
         c.execute(
-            "INSERT INTO cr_contract_files (contract_id, title, section, filename, file_url, size_bytes, uploaded_by, created_at, content_text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (contract_id, _text(title, 300), "specs" if section == "specs" else "files", original, f"/uploads/contract_registry/{contract_id}/{stored}", len(data), actor.get("name") or actor.get("email", ""), int(time.time()), content_text),
+            "INSERT INTO cr_contract_files (contract_id, item_id, title, section, filename, file_url, size_bytes, uploaded_by, created_at, content_text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (contract_id, max(0, item_id), _text(title, 300), "specs" if section == "specs" else "files", original, f"/uploads/contract_registry/{contract_id}/{stored}", len(data), actor.get("name") or actor.get("email", ""), int(time.time()), content_text),
         )
         file_id = c.lastrowid
         conn.commit()
@@ -1454,6 +1484,20 @@ def update_counterparty(counterparty_id: int, request: Request, payload: dict = 
     conn = get_connection()
     try:
         conn.execute(f"UPDATE cr_counterparties SET {', '.join(f'{k}=?' for k in values)} WHERE id=?", (*values.values(), counterparty_id))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"status": "success"}
+
+
+@router.put("/api/cr/counterparties/{counterparty_id}/counter")
+def set_contract_counter(counterparty_id: int, request: Request, payload: dict = Body(...)):
+    if not _actor(request, "update"):
+        return {"error": "forbidden"}
+    conn = get_connection()
+    try:
+        conn.execute("UPDATE cr_counterparties SET contract_counter=?, updated_at=? WHERE id=? AND is_own=1",
+                     (max(0, _int(payload.get("counter"))), int(time.time()), counterparty_id))
         conn.commit()
     finally:
         conn.close()
