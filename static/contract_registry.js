@@ -863,7 +863,7 @@ function crMainSectionHtml(c) {
         <div class="cr-form-grid">
             <label>Ответственный исполнитель<select class="cr-input" data-field="responsible_email">${crUserOptions(c.responsible_email, c.responsible && !c.responsible_email ? `— ${c.responsible} (не сотрудник, выбери) —` : '— не выбран —')}</select></label>
             <label>Инициатор<select class="cr-input" data-field="initiator_email">${crUserOptions(c.initiator_email, c.initiator && !c.initiator_email ? `— ${c.initiator} (не сотрудник, выбери) —` : '— не выбран —')}</select></label>
-            ${crSelect('Вид договора', 'doc_type_id', c.doc_type_id || 0, typeOptions)}
+            ${crSelect('Тип договора', 'doc_type_id', c.doc_type_id || 0, typeOptions)}
             ${crSelect('Папка', 'folder_id', c.folder_id || 0, folderOptions)}
             ${crSelect('Вид договора', 'kind', c.kind || 'other', [['other', 'Другой'], ['expense', 'Расходный'], ['income', 'Доходный']])}
             ${crField('Тендер', 'tender', c.tender)}
@@ -1291,11 +1291,14 @@ function crPartiesSectionHtml(c) {
         <p class="cr-hint">Двойной щелчок по строке откроет карточку контрагента. Для печати конверта отметь получателя кружком слева.</p>`;
 }
 
+// A counterparty created from the card goes straight into the contract with the chosen role.
 async function crAfterCounterpartyCreated(id) {
     await crLoadCounterparties();
-    crRenderCard();
     const select = document.getElementById('crPartyCounterparty');
-    if (select && id) select.value = String(id);
+    if (!select || !id) return crRenderCard();
+    if (crState.card.parties.some(p => Number(p.counterparty_id) === Number(id))) return crRenderCard();
+    select.innerHTML = crCounterpartyOptions(id);
+    await crAddParty();
 }
 
 async function crAddParty() {

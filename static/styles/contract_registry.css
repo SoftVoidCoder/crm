@@ -311,3 +311,6 @@
 html body #genericModal.modal-overlay, html body #genericModal { z-index: 9500 !important; }
 html body .toast-container { z-index: 9600 !important; }
 .cr-approver-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 6px 18px; max-height: 220px; overflow: auto; padding: 10px 12px; margin: 6px 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+/* Row actions stay visible at the right edge of wide tables. */
+.cr-table td.cr-actions { position: sticky; right: 0; z-index: 1; box-shadow: -6px 0 6px -6px rgba(24, 33, 43, .18); }
+.crv-table td { overflow-wrap: anywhere; white-space: pre-line; }
