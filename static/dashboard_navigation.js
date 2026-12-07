@@ -47,7 +47,6 @@ const DISABLED_LEGACY_VIEWS = new Set([
     'nomenclature',
     'contacts',
     'kpi',
-    'profile',
 ]);
 
 function isMobileWorkspaceMode() {
@@ -117,6 +116,7 @@ const ACTIVE_VIEW_IDS = [
     'claimsView',
     'emailsView',
     'contract360View',
+    'profileView',
 ];
 
 const ACTIVE_VIEW_RENDERERS = {
@@ -142,6 +142,7 @@ const ACTIVE_VIEW_RENDERERS = {
         }
     },
     emails: () => safeRenderView('emails', window.renderEmails),
+    profile: () => safeRenderView('profile', window.renderProfile),
     admin: () => safeRenderView('admin', window.openAdminPanelLogic),
 };
 
@@ -236,8 +237,10 @@ function navigateTo(view, triggerRender = true) {
     const nextView = coerceMobileWorkspaceView(view);
     if (!canAccessViewForCurrentRole(nextView)) {
         const fallback = getSafeRoleLandingView();
-        // hidden legacy sections (tasks, approvals, dashboard…) are still linked from old notifications: stay put silently
-        if (window.__navCurrentView && canAccessViewForCurrentRole(window.__navCurrentView)) return;
+        if (window.__navCurrentView && canAccessViewForCurrentRole(window.__navCurrentView)) {
+            if (typeof showToast === 'function') showToast('Навигация', 'Этот раздел скрыт для твоей роли.');
+            return;
+        }
         if (fallback && fallback !== nextView) {
             if (typeof showToast === 'function') showToast('Навигация', 'Открываю основной рабочий раздел твоей роли.');
             window.__navSkipHistoryPush = true;
