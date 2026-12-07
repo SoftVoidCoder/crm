@@ -1783,6 +1783,13 @@ window.openOmniSearchResult = async function(entityType, entityId, viewName = ''
         return;
     }
 
+    if (type === 'cr_contract' && id) {
+        // renderContractRegistry opens the contract from #cr=<id>
+        history.replaceState(null, '', `${location.pathname}${location.search}#cr=${id}`);
+        navigateTo('contract360');
+        return;
+    }
+
     if (type === 'epl_waybill' && id && typeof openEplModuleForWaybill === 'function') {
         await openEplModuleForWaybill(id);
         return;
@@ -1801,8 +1808,11 @@ window.openOmniSearchResult = async function(entityType, entityId, viewName = ''
         procurement_request: 'supply',
         stock_reservation: 'supply',
         inventory_document: 'nomenclature',
+        user: 'admin',
     }[type] || 'dashboard'));
     const safeView = /^[a-z0-9_]+$/i.test(targetView) ? targetView : 'dashboard';
+    // hidden sections: just mark the notification read instead of a "скрыт для твоей роли" toast
+    if (typeof canAccessViewForCurrentRole === 'function' && !canAccessViewForCurrentRole(safeView)) return;
     focusSearchResultRow(type, id, 180);
     navigateTo(safeView);
 };
