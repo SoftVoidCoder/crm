@@ -290,11 +290,20 @@ const CR_COLUMNS = [
     ['index', null], ['number', c => c.number], ['seq_no', c => c.seq_no || ''], ['extra_number', c => c.extra_number],
     ['incoming_number', c => c.incoming_number], ['gov_reg_number', c => c.gov_reg_number], ['flagged', null],
     ['status', c => CR_STATUSES[c.status] || ''], ['doc_type_name', c => c.doc_type_name],
-    ['parties', c => (c.parties || []).map(p => `${p.name} ${p.inn || ''}`).join(' ')],
+    ['organizations', c => crOwnParties(c, true).map(p => p.name).join(' ')],
+    ['parties', c => crOwnParties(c, false).map(p => `${p.name} ${p.inn || ''}`).join(' ')],
     ['created_date', c => crDate(c.created_date)], ['concluded_date', c => crDate(c.concluded_date)],
     ['end_date', c => c.indefinite ? 'бессрочный' : crDate(c.end_date)], ['amount', c => crMoney(c.amount)], ['vat', null],
     ['vat_rate', null], ['vat_amount', null], ['amount_without_vat', null],
+    ['responsible', c => c.responsible], ['initiator', c => c.initiator], ['original_status', c => c.original_status],
 ];
+// Columns whose filter suggests the values already present in the registry.
+const CR_FILTER_SUGGEST = ['status', 'doc_type_name', 'organizations', 'responsible', 'initiator', 'original_status'];
+
+// Our organizations (is_own) vs. the other side of the contract.
+function crOwnParties(contract, own) {
+    return (contract.parties || []).filter(p => Boolean(Number(p.is_own)) === own);
+}
 
 function crSetColumnFilter(key, value) {
     crState.columnFilters[key] = value;
@@ -317,12 +326,27 @@ function crRenderFilterRow() {
     if (!row || row.dataset.ready) return;
     row.dataset.ready = '1';
     row.innerHTML = CR_COLUMNS.map(([key, getter]) => getter
-        ? `<th><input class="cr-col-filter" placeholder="фильтр" value="${crEsc(crState.columnFilters[key] || '')}" oninput="crSetColumnFilter('${key}', this.value)"></th>`
-        : '<th></th>').join('');
+        ? `<th><input class="cr-col-filter" placeholder="фильтр" ${CR_FILTER_SUGGEST.includes(key) ? `list="crFilterList_${key}"` : ''} value="${crEsc(crState.columnFilters[key] || '')}" oninput="crSetColumnFilter('${key}', this.value)"></th>`
+        : '<th></th>').join('') + CR_FILTER_SUGGEST.map(key => `<datalist id="crFilterList_${key}"></datalist>`).join('');
+}
+
+function crFillFilterSuggestions() {
+    const getters = Object.fromEntries(CR_COLUMNS);
+    CR_FILTER_SUGGEST.forEach(key => {
+        const list = document.getElementById(`crFilterList_${key}`);
+        if (!list) return;
+        const values = new Set();
+        crState.contracts.forEach(c => {
+            if (key === 'organizations') crOwnParties(c, true).forEach(p => values.add(p.name));
+            else if (getters[key]?.(c)) values.add(getters[key](c));
+        });
+        list.innerHTML = [...values].sort((a, b) => String(a).localeCompare(String(b), 'ru')).map(v => `<option value="${crEsc(v)}">`).join('');
+    });
 }
 
 function crRenderTable() {
     crRenderFilterRow();
+    crFillFilterSuggestions();
     const body = document.getElementById('crTableBody');
     if (!body) return;
     const rows = crVisibleContracts();
@@ -340,7 +364,8 @@ function crRenderTable() {
                 <td><input type="checkbox" ${crState.checked.has(contract.id) ? 'checked' : ''} onclick="event.stopPropagation(); crToggleCheck(${contract.id}, this.checked)"></td>
                 <td><span class="cr-pill cr-pill--${crEsc(contract.status)}">${CR_STATUSES[contract.status] || ''}</span></td>
                 <td class="cr-wrap">${crEsc(contract.doc_type_name)}</td>
-                <td class="cr-wrap">${(contract.parties || []).map(p => crEsc(p.name)).join('<br>')}</td>
+                <td class="cr-wrap">${crOwnParties(contract, true).map(p => crEsc(p.name)).join('<br>')}</td>
+                <td class="cr-wrap">${crOwnParties(contract, false).map(p => crEsc(p.name)).join('<br>')}</td>
                 <td>${crDate(contract.created_date)}</td>
                 <td>${crDate(contract.concluded_date)}</td>
                 <td>${contract.indefinite ? 'бессрочный' : crDate(contract.end_date)}</td>
@@ -349,6 +374,9 @@ function crRenderTable() {
                 <td class="cr-num">${contract.vat_enabled ? Number(contract.vat_rate || 0) : ''}</td>
                 <td class="cr-num">${crMoney(contract.vat_enabled ? contract.vat_amount : 0)}</td>
                 <td class="cr-num">${crMoney(contract.amount_without_vat)}</td>
+                <td class="cr-wrap">${crEsc(contract.responsible)}</td>
+                <td class="cr-wrap">${crEsc(contract.initiator)}</td>
+                <td class="cr-wrap">${crEsc(contract.original_status)}</td>
             </tr>`).join('');
     }
     const sum = key => rows.reduce((acc, item) => acc + Number(key === 'vat_amount' && !item.vat_enabled ? 0 : item[key] || 0), 0);
@@ -441,7 +469,8 @@ function crRegistryRows() {
         'Номер гос. регистрации': c.gov_reg_number,
         'Статус': CR_STATUSES[c.status] || '',
         'Тип документа': c.doc_type_name || '',
-        'Контрагенты': (c.parties || []).map(p => `${p.name}${p.inn ? ` (ИНН ${p.inn})` : ''}`).join('; '),
+        'Организация': crOwnParties(c, true).map(p => p.name).join('; '),
+        'Контрагенты': crOwnParties(c, false).map(p => `${p.name}${p.inn ? ` (ИНН ${p.inn})` : ''}`).join('; '),
         'Дата создания': crDate(c.created_date),
         'Дата заключения': crDate(c.concluded_date),
         'Дата окончания': c.indefinite ? 'бессрочный' : crDate(c.end_date),
@@ -451,6 +480,8 @@ function crRegistryRows() {
         'Сумма НДС': c.vat_enabled ? Number(c.vat_amount || 0) : 0,
         'Сумма без НДС': Number(c.amount_without_vat || 0),
         'Ответственный': c.responsible,
+        'Инициатор': c.initiator,
+        'Наличие оригинала': c.original_status,
         'Предмет': c.subject,
     }));
 }
@@ -475,6 +506,75 @@ function crToggleExportMenu(event) {
     if (!menu) return;
     menu.hidden = !menu.hidden;
     if (!menu.hidden) document.addEventListener('click', () => { menu.hidden = true; }, { once: true });
+}
+
+// ---------- approvals report ----------
+
+async function crOpenApprovalsReport() {
+    await crLoadUsers();
+    const today = crToday();
+    const who = crIsDirector()
+        ? `<label>Согласующий<select class="cr-input" id="crRepWho">${crUserOptions(currentUser?.email, '— все согласующие —')}</select></label>`
+        : '';
+    const modal = crModal('Отчёт по согласованиям', `
+        <div class="cr-report-filters">
+            <label>С<input class="cr-input" type="date" id="crRepFrom" value="${today}"></label>
+            <label>По<input class="cr-input" type="date" id="crRepTo" value="${today}"></label>
+            ${who}
+            <button class="btn-primary" type="button" data-act="show">Показать</button>
+        </div>
+        <div class="cr-table-wrap" id="crRepResult"></div>`,
+        `<button class="btn-secondary" type="button" data-act="xlsx">Excel</button>
+         <button class="btn-secondary" type="button" data-act="print">Печать</button>
+         <button class="btn-secondary" type="button" data-act="close">Закрыть</button>`, { full: true });
+    let rows = [];
+    const title = () => {
+        const from = crDate(modal.querySelector('#crRepFrom').value), to = crDate(modal.querySelector('#crRepTo').value);
+        const whoSelect = modal.querySelector('#crRepWho');
+        const name = whoSelect ? (whoSelect.value ? whoSelect.selectedOptions[0].textContent : 'все согласующие') : (currentUser?.name || '');
+        return `Согласования: ${name}, ${from === to ? from : `${from || '…'} — ${to || '…'}`}`;
+    };
+    const tableRows = () => rows.map((r, i) => ({
+        '№': i + 1,
+        'Дата решения': new Date(r.decided_at * 1000).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' }),
+        'Договор': r.number,
+        'Тип документа': r.doc_type_name || '',
+        'Организация': r.organizations.join('; '),
+        'Контрагенты': r.counterparties.join('; '),
+        'Сумма': Number(r.amount || 0),
+        'Согласующий': r.approver,
+        'Решение': CR_APPROVAL_LABELS[r.status] || r.status,
+        'Комментарий': r.comment || '',
+    }));
+    const load = async () => {
+        const params = new URLSearchParams({ date_from: modal.querySelector('#crRepFrom').value, date_to: modal.querySelector('#crRepTo').value });
+        const whoSelect = modal.querySelector('#crRepWho');
+        if (whoSelect) params.set('approver_email', whoSelect.value);
+        const res = await apiCall(`/cr/approvals/report?${params}`);
+        if (crFail(res)) return customAlert(crErrorText(res, 'Не удалось построить отчёт.'));
+        rows = res;
+        const data = tableRows();
+        const head = ['№', 'Дата решения', 'Договор', 'Тип документа', 'Организация', 'Контрагенты', 'Сумма', 'Согласующий', 'Решение', 'Комментарий'];
+        modal.querySelector('#crRepResult').innerHTML = `<table class="cr-table"><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>
+            ${data.length ? data.map((r, i) => `<tr ondblclick="crOpenView(${rows[i].contract_id})">${head.map(h => `<td class="${h === 'Сумма' ? 'cr-num' : 'cr-wrap'}">${crEsc(h === 'Сумма' ? crMoney(r[h]) : r[h])}</td>`).join('')}</tr>`).join('')
+                : `<tr><td colspan="${head.length}" class="cr-empty">За эти даты решений нет.</td></tr>`}</tbody></table>
+            <p class="cr-hint">Найдено решений: ${data.length}. Двойной щелчок по строке — просмотр договора.</p>`;
+    };
+    modal.querySelector('[data-act="show"]').onclick = load;
+    modal.querySelector('[data-act="close"]').onclick = () => modal.closeModal();
+    modal.querySelector('[data-act="print"]').onclick = () => {
+        const data = tableRows();
+        const head = data.length ? Object.keys(data[0]) : [];
+        crPrintWindow('Отчёт по согласованиям', `<h1>${crEsc(title())}</h1><table><tr>${head.map(h => `<th>${crEsc(h)}</th>`).join('')}</tr>
+            ${data.map(r => `<tr>${head.map(h => `<td>${crEsc(r[h])}</td>`).join('')}</tr>`).join('')}</table>`, true);
+    };
+    modal.querySelector('[data-act="xlsx"]').onclick = () => {
+        if (typeof XLSX === 'undefined') return customAlert('Выгрузка сейчас недоступна.');
+        const book = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(tableRows()), 'Согласования');
+        XLSX.writeFile(book, `${title().replace(/[\\/:*?"<>|]/g, '-')}.xlsx`);
+    };
+    load();
 }
 
 // ---------- folders ----------
@@ -1417,15 +1517,21 @@ async function crAddApproval() {
 }
 
 async function crDecide(approvalId, status) {
-    let comment = '';
-    if (status === 'approved_with_notes' || status === 'rejected') {
-        comment = await crPromptText(status === 'rejected' ? 'Причина отклонения' : 'Замечания');
-        if (comment === null) return;
-        if (!comment) return customAlert(status === 'rejected' ? 'Напиши причину отклонения.' : 'Напиши замечания.');
-    }
+    const comment = await crAskDecisionComment(status);
+    if (comment === null) return;
     const res = await apiCall(`/cr/approvals/${approvalId}`, 'PUT', { status, comment });
     if (crFail(res)) return customAlert(crErrorText(res, 'Не удалось сохранить решение.'));
     crReloadCard();
+}
+
+// null = cancelled. A comment is optional for "approved" and required for notes / rejection.
+async function crAskDecisionComment(status) {
+    if (status === 'pending') return '';
+    const title = { approved: 'Комментарий к согласованию (можно оставить пустым)', approved_with_notes: 'Замечания', rejected: 'Причина отклонения' }[status];
+    const comment = await crPromptText(title);
+    if (comment === null || comment || status === 'approved') return comment;
+    await customAlert(status === 'rejected' ? 'Напиши причину отклонения.' : 'Напиши замечания.');
+    return null;
 }
 
 async function crDeleteApproval(approvalId) {
@@ -1748,11 +1854,8 @@ async function crOpenView(contractId) {
     modal.querySelector('[data-act="edit"]')?.addEventListener('click', () => { modal.closeModal(); crOpenCard(c.id); });
     modal.querySelectorAll('[data-decide]').forEach(btn => btn.addEventListener('click', async () => {
         const status = btn.dataset.decide;
-        let comment = '';
-        if (status !== 'approved') {
-            comment = await crPromptName(status === 'rejected' ? 'Причина отклонения' : 'Замечания');
-            if (comment === null) return;
-        }
+        const comment = await crAskDecisionComment(status);
+        if (comment === null) return;
         const res = await apiCall(`/cr/approvals/${myPending.id}`, 'PUT', { status, comment });
         if (crFail(res)) return customAlert(crErrorText(res, 'Не удалось сохранить решение.'));
         modal.closeModal();
@@ -1949,7 +2052,7 @@ Object.assign(window, {
     renderContractRegistry, renderCounterparties, crSelectFolder, crSetPeriod, crScheduleSearch, crSelectRow, crToggleCheck,
     crOpenSelected, crEditSelected, crOpenView, crViewFromCard, crOpenInNewTab, crCopySelected, crDeleteSelected, crBulkStatus, crExport, crToggleExportMenu, crAddFolder,
     crRenameFolder, crDeleteFolder, crOpenDocTypes, crOpenCreate, crOpenCard, crSwitchSection, crSwitchMainTab, crAddParty,
-    crUpdateParty, crDeleteParty, crExportParties, crPrintEnvelope, crAddApproval, crDecide, crDeleteApproval,
+    crUpdateParty, crDeleteParty, crExportParties, crPrintEnvelope, crAddApproval, crDecide, crDeleteApproval, crOpenApprovalsReport,
     crOpenApprovalTemplates, crExportApprovals, crTickDepartment, crUploadFiles, crDeleteFile, crPrintApprovals, crRenderCounterparties,
     crLookupInn, crOpenCounterparty, crSwitchPageTab, crAfterCounterpartyCreated, crSetStatusFilter, crToggleMine, crToggleFileSearch,
     crSetFilesQuery, crSetColumnFilter, crEditItem, crCancelItemEdit, crSaveItem, crDeleteItem, crExportItems, crDeleteParam,

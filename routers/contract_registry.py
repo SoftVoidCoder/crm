@@ -737,7 +737,7 @@ def list_contracts(
         marks = ",".join("?" * len(ids))
         c.execute(
             f"""
-            SELECT pp.contract_id, pp.role, COALESCE(NULLIF(p.short_name, ''), p.name) AS name, p.inn
+            SELECT pp.contract_id, pp.role, COALESCE(NULLIF(p.short_name, ''), p.name) AS name, p.inn, p.is_own
             FROM cr_contract_parties pp JOIN cr_counterparties p ON p.id = pp.counterparty_id
             WHERE pp.contract_id IN ({marks}) ORDER BY pp.id
             """,
@@ -1206,6 +1206,60 @@ def delete_approval(approval_id: int, request: Request):
     finally:
         conn.close()
     return {"status": "success"}
+
+
+@router.get("/api/cr/approvals/report")
+def approvals_report(request: Request, date_from: str = "", date_to: str = "", approver_email: str = ""):
+    """Decisions made by one approver (or everyone, for the director) within a date range, with comments."""
+    actor = require_approved_user(request)
+    if not actor:
+        return {"error": "forbidden"}
+    email = _text(approver_email, 200).lower()
+    if actor.get("role") != DIRECTOR_ROLE:
+        email = _text(actor.get("email")).lower()
+    where, params = ["a.status <> 'pending'", "a.decided_at > 0", "k.is_deleted=0"], []
+    if email:
+        where.append("LOWER(a.approver_email)=?")
+        params.append(email)
+    if _date(date_from):
+        where.append("a.decided_at >= ?")
+        params.append(int(datetime.datetime.fromisoformat(_date(date_from)).replace(tzinfo=MSK).timestamp()))
+    if _date(date_to):
+        where.append("a.decided_at < ?")
+        params.append(int((datetime.datetime.fromisoformat(_date(date_to)) + datetime.timedelta(days=1)).replace(tzinfo=MSK).timestamp()))
+    conn = get_connection(row_factory=True)
+    try:
+        c = conn.cursor()
+        rows = _rows(c.execute(
+            f"""
+            SELECT a.id, a.contract_id, a.approver, a.approver_email, a.status, a.comment, a.decided_at,
+                   k.number, k.subject, k.amount, t.name AS doc_type_name
+            FROM cr_approvals a
+            JOIN cr_contracts k ON k.id = a.contract_id
+            LEFT JOIN cr_doc_types t ON t.id = k.doc_type_id
+            WHERE {' AND '.join(where)}
+            ORDER BY a.decided_at DESC
+            """,
+            params,
+        ))
+        ids = sorted({row["contract_id"] for row in rows}) or [0]
+        parties = {}
+        for row in _rows(c.execute(
+            f"""
+            SELECT pp.contract_id, COALESCE(NULLIF(p.short_name, ''), p.name) AS name, p.is_own
+            FROM cr_contract_parties pp JOIN cr_counterparties p ON p.id = pp.counterparty_id
+            WHERE pp.contract_id IN ({",".join("?" * len(ids))}) ORDER BY pp.id
+            """,
+            ids,
+        )):
+            parties.setdefault(row["contract_id"], []).append(row)
+    finally:
+        conn.close()
+    for row in rows:
+        own = parties.get(row["contract_id"], [])
+        row["organizations"] = [p["name"] for p in own if _int(p["is_own"])]
+        row["counterparties"] = [p["name"] for p in own if not _int(p["is_own"])]
+    return rows
 
 
 @router.get("/api/cr/approval_templates")

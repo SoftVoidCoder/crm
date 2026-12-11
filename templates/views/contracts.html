@@ -53,6 +53,7 @@
                         </span>
                     </span>
                     <button class="btn-secondary" type="button" id="crMineBtn" onclick="crToggleMine()" title="Договоры, где я — согласующий и решение ещё не принято">Мои согл.</button>
+                    <button class="btn-secondary" type="button" onclick="crOpenApprovalsReport()" title="Договоры, которые я согласовал за выбранные даты, с комментариями">Отчёт по согласованиям</button>
                 </div>
                 <div class="cr-toolbar-group cr-toolbar-search">
                     <input id="crFilesSearch" class="cr-search" type="search" placeholder="Текст внутри файлов договоров…" hidden oninput="crSetFilesQuery(this.value)">
@@ -81,9 +82,10 @@
                     <thead>
                         <tr>
                             <th>№</th><th>Номер</th><th>Порядк. номер</th><th>Доп. номер</th><th>Входящий номер</th>
-                            <th>Номер гос. регистрации</th><th>Отметка</th><th>Статус</th><th>Тип документа</th><th>Контрагенты</th>
+                            <th>Номер гос. регистрации</th><th>Отметка</th><th>Статус</th><th>Тип документа</th><th>Организация</th><th>Контрагенты</th>
                             <th>Дата создания</th><th>Дата заключения</th><th>Дата окончания</th>
                             <th class="cr-num">Сумма</th><th>НДС</th><th class="cr-num">% НДС</th><th class="cr-num">Сумма НДС</th><th class="cr-num">Сумма без НДС</th>
+                            <th>Ответственный</th><th>Инициатор</th><th>Наличие оригинала</th>
                         </tr>
                         <tr id="crFilterRow" class="cr-filter-row"></tr>
                     </thead>
