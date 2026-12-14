@@ -25,7 +25,7 @@ const CR_ROLES = ['Заказчик', 'Исполнитель', 'Поставщ�
 const CR_SIGNING_METHODS = ['', 'Бумажный оригинал', 'ЭДО', 'Скан-копия', 'Почта России', 'Курьер'];
 const CR_ORIGINAL_STATUSES = ['', 'Оригинал у нас', 'Оригинал у контрагента', 'Ожидаем оригинал', 'Только скан'];
 const CR_APPROVAL_LABELS = { pending: 'В процессе', approved: 'Согласовано', approved_with_notes: 'Согласовано с замечаниями', rejected: 'Отклонено' };
-const CR_STATUSES = { draft: 'Черновик', approval: 'На согласовании', active: 'Действует', executed: 'Исполнен', terminated: 'Расторгнут', archive: 'Архив' };
+const CR_STATUSES = { draft: 'Черновик', approval: 'На согласовании', approved: 'Согласован', active: 'Действует', executed: 'Исполнен', terminated: 'Расторгнут', archive: 'Архив' };
 const CR_MAIN_TABS = [
     ['subject', 'Предмет договора'], ['note', 'Примечание'], ['basis', 'Основание'],
     ['prepayment_terms', 'Предоплата и выполн. работ'], ['closing_info', 'Закрытие договора'], ['object_info', 'Объект'],
@@ -84,12 +84,13 @@ const CR_ITEM_SECTIONS = {
         ['valid_from', 'Действует с', 'date'], ['valid_to', 'Действует по', 'date'], ['object', 'Объект', 'text']] },
 };
 
+// In the order information is entered: card, parties, the contract file, specs, approval, then everything later.
 const CR_SECTIONS = [
-    ['main', 'Основные'], ['parties', 'Контрагенты'], ['payments', 'Платежи и неустойка'], ['approvals', 'Согласования'],
-    ['files', 'Файлы'], ['specs', 'Документы/Спецификации'], ['stages', 'Этапы и виды работ'], ['court', 'Судебные дела'],
-    ['claims', 'Претензии'], ['other', 'Прочее'], ['supplements', 'Доп. соглашения'], ['subcontracts', 'Субподряды'],
-    ['tasks', 'Задачи'], ['costs', 'Затраты'], ['letters', 'Письма'], ['access', 'Права доступа'], ['movements', 'Движения'],
-    ['poa', 'Доверенности'], ['passes', 'Пропуска'],
+    ['main', 'Основные'], ['parties', 'Контрагенты'], ['files', 'Файлы'], ['specs', 'Документы/Спецификации'],
+    ['approvals', 'Согласования'], ['supplements', 'Доп. соглашения'], ['subcontracts', 'Субподряды'],
+    ['payments', 'Платежи и неустойка'], ['court', 'Судебные дела'], ['claims', 'Претензии'], ['stages', 'Этапы и виды работ'],
+    ['tasks', 'Задачи'], ['costs', 'Затраты'], ['letters', 'Письма'], ['movements', 'Движения'],
+    ['poa', 'Доверенности'], ['passes', 'Пропуска'], ['other', 'Прочее'], ['access', 'Права доступа'],
 ];
 const CR_HIDDEN_KEY = 'korda_cr_hidden_sections';
 
@@ -214,6 +215,7 @@ function crRenderFolders() {
 }
 
 function crSelectFolder(key) {
+    if (crState.mineApprovals) crToggleMine(false);
     crState.folder = key;
     crState.selectedId = 0;
     crState.checked.clear();
@@ -238,9 +240,13 @@ function crSetStatusFilter(value) {
     crLoadContracts();
 }
 
-function crToggleMine() {
-    crState.mineApprovals = !crState.mineApprovals;
-    document.getElementById('crMineBtn')?.classList.toggle('cr-btn-active', crState.mineApprovals);
+function crToggleMine(on = !crState.mineApprovals) {
+    crState.mineApprovals = on;
+    const btn = document.getElementById('crMineBtn');
+    if (btn) {
+        btn.classList.toggle('cr-btn-active', on);
+        btn.textContent = on ? '× Показать все договоры' : 'Мои согл.';
+    }
     crLoadContracts();
 }
 
@@ -354,7 +360,7 @@ function crRenderTable() {
         body.innerHTML = `<tr><td colspan="${CR_COLUMNS.length}" class="cr-empty">${crState.contracts.length ? 'Ничего не найдено по фильтрам.' : 'Договоров нет. Нажми «+ Добавить договор», чтобы создать первый.'}</td></tr>`;
     } else {
         body.innerHTML = rows.map((contract, index) => `
-            <tr class="${crRowClass(contract)} ${contract.id === crState.selectedId ? 'cr-row--selected' : ''}" onclick="crSelectRow(${contract.id})" ondblclick="crOpenView(${contract.id})">
+            <tr data-id="${contract.id}" class="${crRowClass(contract)} ${contract.id === crState.selectedId ? 'cr-row--selected' : ''}" onclick="crSelectRow(${contract.id})" ondblclick="crOpenView(${contract.id})">
                 <td>${index + 1}</td>
                 <td><strong>${crEsc(contract.number)}</strong></td>
                 <td>${contract.seq_no || ''}</td>
@@ -391,7 +397,8 @@ function crRenderTable() {
 
 function crSelectRow(id) {
     crState.selectedId = id;
-    crRenderTable();
+    // Only move the highlight: rebuilding the rows on the first click swallowed the double click.
+    document.querySelectorAll('#crTableBody tr').forEach(tr => tr.classList.toggle('cr-row--selected', tr.dataset.id === String(id)));
 }
 
 function crToggleCheck(id, checked) {
@@ -819,10 +826,31 @@ async function crOpenCreate() {
         });
         if (crFail(res)) return customAlert(crErrorText(res, 'Не удалось создать договор.'));
         modal.closeModal();
-        await renderContractRegistry();
+        await crShowNewContract(res.id);
         crOpenCard(res.id);
+        if (res.approvers) showToast('Согласования', `Лист согласования заполнен по шаблону: ${res.approvers} чел. Когда договор готов — «Отправить на согласование».`);
     };
     refresh();
+}
+
+// A just-created contract must be in the list: drop the filters that would hide it and select it.
+async function crShowNewContract(id) {
+    await renderContractRegistry();
+    if (!crState.contracts.some(c => c.id === id)) {
+        crState.columnFilters = {};
+        document.querySelectorAll('#crFilterRow .cr-col-filter').forEach(el => { el.value = ''; });
+        crState.statusFilter = '';
+        const status = document.getElementById('crStatusFilter');
+        if (status) status.value = '';
+        const search = document.getElementById('crSearch');
+        if (search) search.value = '';
+        if (crState.mineApprovals) crToggleMine(false);
+        crState.period = 'all';
+        crSetPeriod('all');
+        await crLoadContracts();
+    }
+    crState.selectedId = id;
+    crRenderTable();
 }
 
 // ---------- contract card ----------
@@ -883,9 +911,9 @@ function crRenderCard() {
     if (!modal || !contract) return;
     modal.querySelector('.cr-modal-head h2').textContent = `Договор № ${contract.number}${contract.access_level !== 'edit' ? ' · только просмотр' : ''}`;
     const hidden = crHiddenSections();
-    modal.querySelector('#crCardNav').innerHTML = CR_SECTIONS.filter(([key]) => key === 'main' || !hidden.has(key)).map(([key, label]) => {
+    modal.querySelector('#crCardNav').innerHTML = '<div class="cr-card-nav-title">Разделы договора</div>' + CR_SECTIONS.filter(([key]) => key === 'main' || !hidden.has(key)).map(([key, label]) => {
         const count = crSectionCount(contract, key);
-        return `<button type="button" class="${crState.cardSection === key ? 'active' : ''}" onclick="crSwitchSection('${key}')"><span class="cr-nav-label">${label}</span><span class="cr-nav-count">${count !== null ? count : ''}</span></button>`;
+        return `<button type="button" class="${crState.cardSection === key ? 'active' : ''}" onclick="crSwitchSection('${key}')"><span class="cr-nav-label">${label}</span><span class="cr-nav-count ${count ? 'cr-nav-count--filled' : ''}">${count !== null ? count : ''}</span></button>`;
     }).join('');
     const updated = contract.updated_at ? new Date(contract.updated_at * 1000).toLocaleString('ru-RU') : '';
     modal.querySelector('#crCardMeta').textContent = `ID ${contract.id}${updated ? ` · изменён ${updated}` : ''}${contract.updated_by ? ` · ${contract.updated_by}` : ''}`;
@@ -1169,11 +1197,15 @@ function crItemSectionHtml(contract, section) {
     return `
         <div class="cr-section-title">${schema.title}</div>
         ${accessHint}
+        <div class="cr-item-box">
+        <div class="cr-item-box-title">${editing ? 'Изменение строки' : 'Новая строка'}</div>
+        ${crRowFiles(section) ? `<ol class="cr-steps"><li>Заполни поля (вид, номер, дату…)</li><li>Выбери файл — можно сразу несколько</li><li>Нажми «${editing ? 'Сохранить строку' : 'Добавить строку'}» — строка с файлом появится в таблице ниже</li></ol>` : ''}
         <div class="cr-form-grid cr-item-form">${schema.cols.map(col => crItemInput(col, values[col[0]])).join('')}${crRowFiles(section) ? `<label class="cr-span-2">Файл (Word, Excel, PDF, фото)${editing ? ' (добавится к уже прикреплённым)' : ''}<input class="cr-input" type="file" id="crItemFile" multiple></label>` : ''}</div>
         <div class="cr-toolbar-group">
-            <button class="btn-primary" type="button" onclick="crSaveItem('${section}')">${editing ? 'Сохранить строку' : 'Добавить'}</button>
+            <button class="btn-primary" type="button" onclick="crSaveItem('${section}')">${editing ? 'Сохранить строку' : 'Добавить строку'}</button>
             ${editing ? `<button class="btn-secondary" type="button" onclick="crCancelItemEdit()">Отмена</button>` : ''}
             <button class="btn-secondary cr-keep" type="button" onclick="crExportItems('${section}')">Excel</button>
+        </div>
         </div>
         <div class="cr-table-wrap">
             <table class="cr-table"><thead><tr><th>№</th>${schema.cols.map(c => `<th>${c[1]}</th>`).join('')}${crRowFiles(section) ? '<th>Файл</th>' : ''}<th>Добавил</th><th></th></tr></thead>
@@ -1457,6 +1489,9 @@ function crApprovalsSectionHtml(c) {
     const time = ts => ts ? new Date(ts * 1000).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '';
     return `
         <div class="cr-section-title">Согласования</div>
+        ${c.status === 'draft' && c.approvals.some(a => a.status === 'pending') && c.access_level === 'edit' ? `
+        <div class="cr-callout">Лист согласования заполнен, но согласующим ещё ничего не отправлено. Когда договор готов, нажми кнопку — каждый получит письмо и уведомление.
+            <button class="btn-primary" type="button" onclick="crSendForApproval()">Отправить на согласование</button></div>` : ''}
         <div class="cr-form-grid cr-form-grid--party">
             <label class="cr-span-2">Отметить весь отдел<select class="cr-input" id="crApproverDept" onchange="crTickDepartment(this.value)"><option value="">— выбери отдел —</option>${crDepartments().map(d => `<option value="${crEsc(d)}">${crEsc(d)}</option>`).join('')}</select></label>
             <label>Согласовать до<input class="cr-input" id="crApproverDue" type="date"></label>
@@ -1491,6 +1526,13 @@ function crApprovalsSectionHtml(c) {
                     </td>
                 </tr>`).join('') : '<tr><td colspan="10" class="cr-empty">Лист согласования пуст. Добавь согласующих или примени шаблон.</td></tr>'}</tbody></table>
         </div>`;
+}
+
+async function crSendForApproval() {
+    const res = await apiCall(`/cr/contracts/${crState.card.id}/send_for_approval`, 'POST');
+    if (crFail(res)) return customAlert(crErrorText(res, 'Не удалось отправить на согласование.'));
+    showToast('Согласования', `Отправлено согласующим: ${res.count}`);
+    crReloadCard();
 }
 
 function crTickDepartment(department) {
@@ -1540,25 +1582,35 @@ async function crDeleteApproval(approvalId) {
     crReloadCard();
 }
 
+function crTemplateMatchText(t) {
+    const org = crState.counterparties.find(p => Number(p.id) === Number(t.org_id));
+    const kind = crState.docTypes.find(d => Number(d.id) === Number(t.doc_type_id));
+    if (!org && !kind) return '<span class="cr-muted">нет, только вручную</span>';
+    return crEsc([org ? org.short_name || org.name : 'любая организация', kind ? kind.name : 'любой вид'].join(' · '));
+}
+
 async function crOpenApprovalTemplates() {
+    await Promise.all([crLoadCounterparties(), crLoadDocTypes()]);
     const res = await apiCall('/cr/approval_templates');
     const templates = crFail(res) ? [] : res;
     const inCard = !!crState.card;
     let editingId = 0;
     let people = [];
     const modal = crModal('Шаблоны листа согласования', `
-        <p class="cr-hint">Шаблон — готовый список согласующих по порядку (например: юрист → бухгалтерия → директор). «Применить» добавит их всех в этот договор.</p>
+        <p class="cr-hint">Шаблон — готовый список согласующих по порядку (например: юрист → бухгалтерия → директор). «Применить» добавит их всех в этот договор. Если у шаблона указаны организация и вид договора, он сам заполнит лист согласования у каждого нового такого договора.</p>
         <div class="cr-table-wrap cr-table-wrap--modal">
-            <table class="cr-table"><thead><tr><th>Шаблон</th><th>Согласующие</th><th></th></tr></thead>
+            <table class="cr-table"><thead><tr><th>Шаблон</th><th>Подставляется сам</th><th>Согласующие</th><th></th></tr></thead>
             <tbody>${templates.length ? templates.map(t => `
-                <tr><td><strong>${crEsc(t.name)}</strong></td><td class="cr-wrap">${t.rows.map(r => crEsc([r.approver, r.position].filter(Boolean).join(', '))).join(' → ')}</td>
+                <tr><td><strong>${crEsc(t.name)}</strong></td><td class="cr-wrap">${crTemplateMatchText(t)}</td><td class="cr-wrap">${t.rows.map(r => crEsc([r.approver, r.position].filter(Boolean).join(', '))).join(' → ')}</td>
                 <td class="cr-actions">${inCard ? `<button type="button" data-apply="${t.id}">Применить</button>` : ''}<button type="button" data-edit="${t.id}">Изменить</button><button type="button" class="cr-link-danger" data-del="${t.id}">Удалить</button></td></tr>`).join('')
-                : '<tr><td colspan="3" class="cr-empty">Шаблонов пока нет. Создай первый ниже.</td></tr>'}</tbody></table>
+                : '<tr><td colspan="4" class="cr-empty">Шаблонов пока нет. Создай первый ниже.</td></tr>'}</tbody></table>
         </div>
         ${inCard ? '<label class="cr-form-label">Срок согласования для применяемого шаблона<input class="cr-input cr-input--narrow" type="date" id="crTplDue"></label>' : ''}
         <div class="cr-section-title" id="crTplTitle">Новый шаблон</div>
         <div class="cr-form-grid cr-form-grid--2">
             <label class="cr-span-2">Название шаблона<input class="cr-input" id="crTplName" placeholder="Например: Договор продажи — стандарт"></label>
+            <label>Подставлять для нашей организации<select class="cr-input" id="crTplOrg">${crOrgOptions(0).replace('— выбери организацию —', '— любая / не подставлять —')}</select></label>
+            <label>и вида договора<select class="cr-input" id="crTplKind">${crKindOptions(0).replace('— выбери вид договора —', '— любой / не подставлять —')}</select></label>
             <label class="cr-span-2">Добавить сотрудника
                 <span class="cr-input-row"><select class="cr-input" id="crTplUser">${crUserOptions('', '— выбери сотрудника —')}</select><button class="btn-secondary" type="button" data-act="add-user">+ Добавить</button></span>
             </label>
@@ -1585,6 +1637,8 @@ async function crOpenApprovalTemplates() {
         editingId = template ? template.id : 0;
         people = template ? template.rows.map(r => String(r.approver_email || '').toLowerCase()).filter(Boolean) : [];
         modal.querySelector('#crTplName').value = template ? template.name : '';
+        modal.querySelector('#crTplOrg').value = String(template ? Number(template.org_id || 0) : 0);
+        modal.querySelector('#crTplKind').value = String(template ? Number(template.doc_type_id || 0) : 0);
         modal.querySelector('#crTplTitle').textContent = template ? `Изменение шаблона «${template.name}»` : 'Новый шаблон';
         renderPeople();
     };
@@ -1604,7 +1658,10 @@ async function crOpenApprovalTemplates() {
         const name = modal.querySelector('#crTplName').value.trim();
         if (!name) return customAlert('Укажи название шаблона.');
         if (!people.length) return customAlert('Добавь в шаблон хотя бы одного сотрудника.');
-        const r = await apiCall('/cr/approval_templates', 'POST', { id: editingId, name, emails: people });
+        const r = await apiCall('/cr/approval_templates', 'POST', {
+            id: editingId, name, emails: people,
+            org_id: Number(modal.querySelector('#crTplOrg').value), doc_type_id: Number(modal.querySelector('#crTplKind').value),
+        });
         if (crFail(r)) return customAlert(crErrorText(r, 'Не удалось сохранить шаблон.'));
         modal.closeModal();
         showToast('Согласования', 'Шаблон сохранён');
@@ -1793,7 +1850,9 @@ function crViewHtml(c) {
         block(`${schema.title} <span class="crv-count">${c.items[key].length}</span>`, `<table class="crv-table"><tr>${schema.cols.map(col => `<th>${col[1]}</th>`).join('')}</tr>
             ${c.items[key].map(r => `<tr>${schema.cols.map(col => `<td class="${col[2] === 'money' ? 'cr-num' : ''}">${crItemCell(col, r[col[0]])}</td>`).join('')}</tr>`).join('')}</table>`)).join('');
 
-    const files = c.files.length ? `<ul class="crv-files">${c.files.map(f => `<li><a href="${crEsc(f.file_url)}" target="_blank" rel="noopener">${crEsc(f.title || f.filename)}</a><small>${crEsc(f.uploaded_by)} · ${new Date(f.created_at * 1000).toLocaleDateString('ru-RU')}</small></li>`).join('')}</ul>` : '';
+    const fileList = list => list.length ? `<ul class="crv-files">${list.map(f => `<li><a href="${crEsc(f.file_url)}" target="_blank" rel="noopener">${crEsc(f.title || f.filename)}</a><small>${crEsc(f.uploaded_by)} · ${new Date(f.created_at * 1000).toLocaleDateString('ru-RU')}</small></li>`).join('')}</ul>` : '';
+    const contractFiles = fileList(c.files.filter(f => (f.section || 'files') === 'files'));
+    const otherFiles = fileList(c.files.filter(f => (f.section || 'files') !== 'files'));
     const access = (c.items.access || []).length ? `<p class="crv-sub">Доступ ограничен: ${(c.items.access || []).map(r => crItemCell(CR_ITEM_SECTIONS.access.cols[0], r.user) + (r.level === 'edit' ? ' (изменение)' : ' (просмотр)')).join(', ')}</p>` : '';
 
     return `
@@ -1816,6 +1875,7 @@ function crViewHtml(c) {
             </header>
             ${access}
             ${block('Стороны договора', parties)}
+            ${block('Файлы договора', contractFiles)}
             ${block('Реквизиты', facts([
                 ['Дата создания', crDate(c.created_date)], ['Дата заключения', crDate(c.concluded_date)],
                 ['Дата окончания', Number(c.indefinite) ? 'бессрочный' : crDate(c.end_date)], ['Входящий номер', c.incoming_number],
@@ -1829,13 +1889,23 @@ function crViewHtml(c) {
             ${block('Согласование', approvals)}
             ${block('Финансы', finance)}
             ${itemTables}
-            ${block('Файлы', files)}
+            ${block('Файлы документов и спецификаций', otherFiles)}
             <p class="crv-sub">ID ${c.id}${c.updated_at ? ` · изменён ${new Date(c.updated_at * 1000).toLocaleString('ru-RU')}` : ''}${c.updated_by ? ` · ${crEsc(c.updated_by)}` : ''}</p>
         </div>`;
 }
 
+let crViewOpening = 0;
+
 async function crOpenView(contractId) {
-    const [c] = await Promise.all([apiCall(`/cr/contracts/${contractId}`), crLoadParams(), crLoadUsers()]);
+    // A fast repeated double click must not open the same contract twice.
+    if (crViewOpening === contractId) return;
+    crViewOpening = contractId;
+    let c;
+    try {
+        [c] = await Promise.all([apiCall(`/cr/contracts/${contractId}`), crLoadParams(), crLoadUsers()]);
+    } finally {
+        setTimeout(() => { crViewOpening = 0; }, 600);
+    }
     if (crFail(c)) return customAlert(crErrorText(c, 'Не удалось открыть договор.'));
     const canEdit = c.access_level === 'edit';
     const myPending = c.approvals.find(a => a.status === 'pending' && crIsMe(a.approver_email));

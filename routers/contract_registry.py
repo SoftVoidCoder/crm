@@ -39,7 +39,7 @@ COUNTERPARTY_FIELDS = {"name", "short_name", "inn", "kpp", "ogrn", "legal_addres
 # ЮЛ РФ, ИП, физлицо, иностранная компания: INN length differs, foreign companies have none.
 LEGAL_FORMS = {"ul": 10, "ip": 12, "fl": 12, "foreign": 0}
 APPROVAL_STATUSES = {"pending", "approved", "approved_with_notes", "rejected"}
-CONTRACT_STATUSES = {"draft", "approval", "active", "executed", "terminated", "archive"}
+CONTRACT_STATUSES = {"draft", "approval", "approved", "active", "executed", "terminated", "archive"}
 KINDS = {"other", "expense", "income"}
 DATE_FIELDS = {"created_date", "concluded_date", "end_date", "notify_date", "sent_for_signing_date", "signed_date", "sent_to_counterparty_date"}
 # Card sections stored as rows in cr_items; their columns are defined in static/contract_registry.js.
@@ -823,11 +823,21 @@ def create_contract(request: Request, payload: dict = Body(...)):
                 "INSERT INTO cr_contract_parties (contract_id, counterparty_id, role, auto_mailing, created_at) VALUES (?, ?, ?, 0, ?)",
                 (contract_id, org_id, "Наша организация", now),
             )
+        # The most specific template for this organization and kind fills the approval sheet.
+        template = c.execute(
+            """
+            SELECT rows_json FROM cr_approval_templates
+            WHERE (org_id IN (?, 0) AND doc_type_id IN (?, 0)) AND (org_id > 0 OR doc_type_id > 0)
+            ORDER BY (org_id > 0)::int + (doc_type_id > 0)::int DESC, id LIMIT 1
+            """,
+            (org_id, type_id),
+        ).fetchone()
+        auto_approvers = [person for item in _json(template["rows_json"] if template else "[]", []) if (person := _insert_approval(c, contract_id, item, actor))]
         conn.commit()
     finally:
         conn.close()
     audit_log("cr_contract_created", actor_email=actor.get("email", ""), actor_name=actor.get("name", ""), entity_type="cr_contract", entity_id=str(contract_id), details={"number": number})
-    return {"status": "success", "id": contract_id, "number": number}
+    return {"status": "success", "id": contract_id, "number": number, "approvers": len(auto_approvers)}
 
 
 @router.get("/api/cr/contracts/{contract_id}")
@@ -1117,6 +1127,10 @@ def _insert_approval(c, contract_id: int, row: dict, actor: dict) -> dict | None
     return person
 
 
+def _mark_on_approval(c, contract_id: int) -> None:
+    c.execute("UPDATE cr_contracts SET status='approval' WHERE id=? AND status IN ('draft', 'approved')", (contract_id,))
+
+
 @router.post("/api/cr/contracts/{contract_id}/approvals")
 def add_approval(contract_id: int, request: Request, payload: dict = Body(...)):
     actor, error = _edit_guard(request, contract_id=contract_id)
@@ -1129,6 +1143,7 @@ def add_approval(contract_id: int, request: Request, payload: dict = Body(...)):
         if not person:
             return {"error": "approver_required", "message": "Выбери согласующего из списка сотрудников."}
         approval_id = c.lastrowid
+        _mark_on_approval(c, contract_id)
         number = _load_contract(c, contract_id)["number"]
         conn.commit()
     finally:
@@ -1163,9 +1178,14 @@ def decide_approval(approval_id: int, request: Request, payload: dict = Body(...
             "UPDATE cr_approvals SET status=?, comment=?, decided_at=? WHERE id=?",
             (status, _text(payload.get("comment"), 2000), 0 if status == "pending" else int(time.time()), approval_id),
         )
-        contract = _load_contract(c, approval["contract_id"])
         pending = c.execute("SELECT COUNT(*) AS n FROM cr_approvals WHERE contract_id=? AND status IN ('pending', 'rejected')", (approval["contract_id"],)).fetchone()["n"]
-        sheet = _rows(c.execute("SELECT approver_email, status FROM cr_approvals WHERE contract_id=? AND COALESCE(approver_email, '') <> ''", (approval["contract_id"],)))
+        # The contract status follows the approval sheet: all approved -> «Согласован», reopened -> back to «На согласовании».
+        if pending:
+            c.execute("UPDATE cr_contracts SET status='approval' WHERE id=? AND status='approved'", (approval["contract_id"],))
+        else:
+            c.execute("UPDATE cr_contracts SET status='approved' WHERE id=? AND status IN ('draft', 'approval')", (approval["contract_id"],))
+        contract = _load_contract(c, approval["contract_id"])
+        sheet = _rows(c.execute("SELECT approver, approver_email, status FROM cr_approvals WHERE contract_id=? AND COALESCE(approver_email, '') <> '' ORDER BY id", (approval["contract_id"],)))
         approver_emails = [row["approver_email"] for row in sheet]
         others_pending = [row["approver_email"] for row in sheet if row["status"] == "pending"]
         conn.commit()
@@ -1188,10 +1208,33 @@ def decide_approval(approval_id: int, request: Request, payload: dict = Body(...
                     contract["id"], skip=actor.get("email", ""), headline="Согласование остановлено", tone="bad",
                     note=f"Причина: {comment}" if comment else "", subject=f"Договор № {number} отклонён — согласование остановлено")
         if status != "rejected" and not pending:
-            _notify(owners + approver_emails, "Договор согласован", f"Договор № {number} согласован всеми участниками.", contract["id"],
-                    headline="Договор согласован всеми участниками", tone="ok", subject=f"Договор № {number} согласован")
+            names = ", ".join(row["approver"] for row in sheet)
+            _notify(owners + approver_emails, "Договор согласован", f"Договор № {number} согласовали все согласующие из листа согласования ({len(sheet)}): {names}.", contract["id"],
+                    headline=f"Согласовали все согласующие из листа ({len(sheet)})", note=f"Лист согласования: {names}", tone="ok", subject=f"Договор № {number} согласован")
     audit_log("cr_approval_decided", actor_email=actor.get("email", ""), actor_name=actor.get("name", ""), entity_type="cr_approval", entity_id=str(approval_id), details={"status": status})
     return {"status": "success"}
+
+
+@router.post("/api/cr/contracts/{contract_id}/send_for_approval")
+def send_for_approval(contract_id: int, request: Request):
+    """Approvers filled in automatically on a draft are notified only when the author sends the contract."""
+    actor, error = _edit_guard(request, contract_id=contract_id)
+    if error:
+        return error
+    conn = get_connection(row_factory=True)
+    try:
+        c = conn.cursor()
+        emails = [row["approver_email"] for row in _rows(c.execute("SELECT approver_email FROM cr_approvals WHERE contract_id=? AND status='pending' AND COALESCE(approver_email, '') <> ''", (contract_id,)))]
+        if not emails:
+            return {"error": "no_approvers", "message": "Сначала добавь согласующих."}
+        _mark_on_approval(c, contract_id)
+        number = _load_contract(c, contract_id)["number"]
+        conn.commit()
+    finally:
+        conn.close()
+    _notify(emails, "Договор на согласование", f"{actor.get('name', 'Коллега')} отправил(а) вам на согласование договор № {number}.", contract_id,
+            skip=actor.get("email", ""), headline="Требуется ваше согласование", tone="action", subject=f"На согласование: договор № {number}")
+    return {"status": "success", "count": len(emails)}
 
 
 @router.delete("/api/cr/approvals/{approval_id}")
@@ -1299,12 +1342,13 @@ def create_approval_template(request: Request, payload: dict = Body(...)):
             source = _rows(c.execute("SELECT approver, approver_email, department, position FROM cr_approvals WHERE contract_id=? AND COALESCE(approver_email, '') <> '' ORDER BY id", (_int(payload.get("contract_id")),)))
         if not source:
             return {"error": "empty", "message": "Добавь в шаблон хотя бы одного сотрудника."}
+        org_id, doc_type_id = _int(payload.get("org_id")), _int(payload.get("doc_type_id"))
         if template_id:
-            c.execute("UPDATE cr_approval_templates SET name=?, rows_json=? WHERE id=?", (name, json.dumps(source, ensure_ascii=False), template_id))
+            c.execute("UPDATE cr_approval_templates SET name=?, rows_json=?, org_id=?, doc_type_id=? WHERE id=?", (name, json.dumps(source, ensure_ascii=False), org_id, doc_type_id, template_id))
         else:
             c.execute(
-                "INSERT INTO cr_approval_templates (name, rows_json, created_by, created_at) VALUES (?, ?, ?, ?)",
-                (name, json.dumps(source, ensure_ascii=False), actor.get("email", ""), int(time.time())),
+                "INSERT INTO cr_approval_templates (name, rows_json, org_id, doc_type_id, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (name, json.dumps(source, ensure_ascii=False), org_id, doc_type_id, actor.get("email", ""), int(time.time())),
             )
             template_id = c.lastrowid
         conn.commit()
@@ -1338,6 +1382,8 @@ def apply_approval_template(contract_id: int, request: Request, payload: dict = 
         if not row:
             return {"error": "not_found", "message": "Шаблон не найден."}
         added = [person for item in _json(row["rows_json"], []) if (person := _insert_approval(c, contract_id, {**item, "due_date": payload.get("due_date")}, actor))]
+        if added:
+            _mark_on_approval(c, contract_id)
         number = _load_contract(c, contract_id)["number"]
         conn.commit()
     finally:
