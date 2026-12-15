@@ -365,8 +365,9 @@ function crSortBy(key) {
 function crMoveColumn(fromKey, toKey) {
     if (!fromKey || fromKey === toKey) return;
     const layout = crCurrentLayout();
+    const movingRight = layout.order.indexOf(fromKey) < layout.order.indexOf(toKey);
     const order = layout.order.filter(key => key !== fromKey);
-    order.splice(order.indexOf(toKey), 0, fromKey);
+    order.splice(order.indexOf(toKey) + (movingRight ? 1 : 0), 0, fromKey);
     crSaveLayout({ ...layout, order });
     crRenderHead(true);
     crRenderTable();
@@ -376,6 +377,52 @@ function crResetColumns() {
     crSaveLayout({ order: CR_COLUMNS.map(([key]) => key), sort: null });
     crRenderHead(true);
     crRenderTable();
+}
+
+// Column drag with plain mouse events (works the same in every browser): press a header, move, release over another one.
+let crColumnDrag = null;
+let crSuppressHeaderClick = false;
+
+function crStartColumnDrag(event) {
+    if (event.button !== 0) return;
+    const th = event.currentTarget;
+    crColumnDrag = { key: th.dataset.col, x: event.clientX, moved: false, th };
+    document.addEventListener('mousemove', crMoveColumnDrag);
+    document.addEventListener('mouseup', crEndColumnDrag, { once: true });
+}
+
+function crDropTarget(event) {
+    const el = document.elementFromPoint(event.clientX, event.clientY);
+    return el && el.closest ? el.closest('#crHeadRow th') : null;
+}
+
+function crMoveColumnDrag(event) {
+    if (!crColumnDrag) return;
+    if (!crColumnDrag.moved && Math.abs(event.clientX - crColumnDrag.x) < 6) return;
+    crColumnDrag.moved = true;
+    event.preventDefault();
+    crColumnDrag.th.classList.add('cr-th--dragging');
+    document.body.classList.add('cr-col-dragging');
+    const target = crDropTarget(event);
+    document.querySelectorAll('#crHeadRow th').forEach(th => th.classList.toggle('cr-th--drop', th === target && th !== crColumnDrag.th));
+}
+
+function crEndColumnDrag(event) {
+    document.removeEventListener('mousemove', crMoveColumnDrag);
+    document.body.classList.remove('cr-col-dragging');
+    const drag = crColumnDrag;
+    crColumnDrag = null;
+    document.querySelectorAll('#crHeadRow th').forEach(th => th.classList.remove('cr-th--drop', 'cr-th--dragging'));
+    if (!drag || !drag.moved) return;
+    crSuppressHeaderClick = true;  // the mouseup of a drag also produces a click: it must not sort
+    setTimeout(() => { crSuppressHeaderClick = false; }, 0);
+    const target = crDropTarget(event);
+    if (target) crMoveColumn(drag.key, target.dataset.col);
+}
+
+function crHeaderClick(key) {
+    if (crSuppressHeaderClick) return;
+    crSortBy(key);
 }
 
 function crSortRows(rows) {
@@ -399,17 +446,11 @@ function crRenderHead(force = false) {
     head.innerHTML = layout.order.map(key => {
         const view = CR_COLUMN_VIEW[key];
         const sorted = layout.sort && layout.sort.key === key ? layout.sort.dir : '';
-        return `<th class="${view.cls === 'cr-num' ? 'cr-num' : ''} cr-th ${view.sort ? 'cr-th--sortable' : ''}" draggable="true" data-col="${key}"
+        return `<th class="${view.cls === 'cr-num' ? 'cr-num' : ''} cr-th ${view.sort ? 'cr-th--sortable' : ''}" data-col="${key}"
             title="${view.sort ? 'Щелчок — сортировка по возрастанию / убыванию. ' : ''}Перетащи заголовок, чтобы переставить колонку."
-            onclick="crSortBy('${key}')">${view.title}${sorted ? `<span class="cr-sort-mark">${sorted === 'asc' ? '↑' : '↓'}</span>` : ''}</th>`;
+            onclick="crHeaderClick('${key}')">${view.title}${sorted ? `<span class="cr-sort-mark">${sorted === 'asc' ? '↑' : '↓'}</span>` : ''}</th>`;
     }).join('');
-    head.querySelectorAll('th').forEach(th => {
-        th.addEventListener('dragstart', event => { event.dataTransfer.setData('text/plain', th.dataset.col); th.classList.add('cr-th--dragging'); });
-        th.addEventListener('dragend', () => th.classList.remove('cr-th--dragging'));
-        th.addEventListener('dragover', event => { event.preventDefault(); th.classList.add('cr-th--drop'); });
-        th.addEventListener('dragleave', () => th.classList.remove('cr-th--drop'));
-        th.addEventListener('drop', event => { event.preventDefault(); th.classList.remove('cr-th--drop'); crMoveColumn(event.dataTransfer.getData('text/plain'), th.dataset.col); });
-    });
+    head.querySelectorAll('th').forEach(th => th.addEventListener('mousedown', crStartColumnDrag));
     if (force) {
         const filterRow = document.getElementById('crFilterRow');
         if (filterRow) delete filterRow.dataset.ready;
@@ -2214,7 +2255,7 @@ if (/^#cr=\d+$/.test(location.hash || '')) {
 }
 
 Object.assign(window, {
-    renderContractRegistry, renderCounterparties, crSelectFolder, crSetPeriod, crScheduleSearch, crSelectRow, crToggleCheck, crSortBy, crResetColumns,
+    renderContractRegistry, renderCounterparties, crSelectFolder, crSetPeriod, crScheduleSearch, crSelectRow, crToggleCheck, crSortBy, crHeaderClick, crResetColumns,
     crOpenSelected, crEditSelected, crOpenView, crViewFromCard, crOpenInNewTab, crCopySelected, crDeleteSelected, crBulkStatus, crExport, crToggleExportMenu, crAddFolder,
     crRenameFolder, crDeleteFolder, crOpenDocTypes, crOpenCreate, crOpenCard, crSwitchSection, crSwitchMainTab, crAddParty,
     crUpdateParty, crDeleteParty, crExportParties, crPrintEnvelope, crAddApproval, crDecide, crDeleteApproval, crOpenApprovalsReport,

@@ -347,3 +347,5 @@ html body .toast-container { z-index: 9600 !important; }
 .cr-th--dragging { opacity: .45; }
 .cr-th--drop { box-shadow: inset 3px 0 0 var(--primary); }
 .cr-hint .cr-link { border: 0; background: none; padding: 0; color: var(--primary); cursor: pointer; text-decoration: underline; font: inherit; }
+.cr-th { cursor: grab; }
+body.cr-col-dragging, body.cr-col-dragging * { cursor: grabbing !important; user-select: none; }
