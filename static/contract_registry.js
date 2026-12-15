@@ -303,6 +303,119 @@ const CR_COLUMNS = [
     ['vat_rate', null], ['vat_amount', null], ['amount_without_vat', null],
     ['responsible', c => c.responsible], ['initiator', c => c.initiator], ['original_status', c => c.original_status],
 ];
+// How each column looks: [ключ, заголовок, ячейка (html), значение для сортировки, css-класс]
+const crText = value => String(value ?? '');
+const CR_COLUMN_VIEW = Object.fromEntries([
+    ['index', '№', (c, i) => i + 1, null],
+    ['number', 'Номер', c => `<strong>${crEsc(c.number)}</strong>`, c => c.number],
+    ['seq_no', 'Порядк. номер', c => c.seq_no || '', c => Number(c.seq_no || 0) || null],
+    ['extra_number', 'Доп. номер', c => crEsc(c.extra_number), c => c.extra_number],
+    ['incoming_number', 'Входящий номер', c => crEsc(c.incoming_number), c => c.incoming_number],
+    ['gov_reg_number', 'Номер гос. регистрации', c => crEsc(c.gov_reg_number), c => c.gov_reg_number],
+    ['flagged', 'Отметка', c => `<input type="checkbox" ${crState.checked.has(c.id) ? 'checked' : ''} onclick="event.stopPropagation(); crToggleCheck(${c.id}, this.checked)">`, null],
+    ['status', 'Статус', c => `<span class="cr-pill cr-pill--${crEsc(c.status)}">${CR_STATUSES[c.status] || ''}</span>`, c => CR_STATUSES[c.status] || ''],
+    ['doc_type_name', 'Тип документа', c => crEsc(c.doc_type_name), c => c.doc_type_name, 'cr-wrap'],
+    ['organizations', 'Организация', c => crOwnParties(c, true).map(p => crEsc(p.name)).join('<br>'), c => crOwnParties(c, true).map(p => p.name).join(' '), 'cr-wrap'],
+    ['parties', 'Контрагенты', c => crOwnParties(c, false).map(p => crEsc(p.name)).join('<br>'), c => crOwnParties(c, false).map(p => p.name).join(' '), 'cr-wrap'],
+    ['created_date', 'Дата создания', c => crDate(c.created_date), c => c.created_date],
+    ['concluded_date', 'Дата заключения', c => crDate(c.concluded_date), c => c.concluded_date],
+    ['end_date', 'Дата окончания', c => c.indefinite ? 'бессрочный' : crDate(c.end_date), c => c.indefinite ? '9999-12-31' : c.end_date],
+    ['amount', 'Сумма', c => crMoney(c.amount), c => Number(c.amount || 0), 'cr-num'],
+    ['vat', 'НДС', c => c.vat_enabled ? '✓' : '', null],
+    ['vat_rate', '% НДС', c => c.vat_enabled ? Number(c.vat_rate || 0) : '', c => c.vat_enabled ? Number(c.vat_rate || 0) : null, 'cr-num'],
+    ['vat_amount', 'Сумма НДС', c => crMoney(c.vat_enabled ? c.vat_amount : 0), c => c.vat_enabled ? Number(c.vat_amount || 0) : 0, 'cr-num'],
+    ['amount_without_vat', 'Сумма без НДС', c => crMoney(c.amount_without_vat), c => Number(c.amount_without_vat || 0), 'cr-num'],
+    ['responsible', 'Ответственный', c => crEsc(c.responsible), c => c.responsible, 'cr-wrap'],
+    ['initiator', 'Инициатор', c => crEsc(c.initiator), c => c.initiator, 'cr-wrap'],
+    ['original_status', 'Наличие оригинала', c => crEsc(c.original_status), c => c.original_status, 'cr-wrap'],
+].map(([key, title, cell, sort, cls]) => [key, { title, cell, sort, cls: cls || '' }]));
+const CR_LAYOUT_KEY = 'korda_cr_columns';
+
+// Column order and sorting are a per-viewer convenience, kept in this browser.
+function crLayout() {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(CR_LAYOUT_KEY) || '{}') || {}; } catch (e) { saved = {}; }
+    const all = CR_COLUMNS.map(([key]) => key);
+    const order = (Array.isArray(saved.order) ? saved.order : []).filter(key => all.includes(key));
+    all.forEach(key => { if (!order.includes(key)) order.push(key); });
+    const sort = saved.sort && CR_COLUMN_VIEW[saved.sort.key]?.sort ? saved.sort : null;
+    return { order, sort };
+}
+
+function crSaveLayout(layout) {
+    try { localStorage.setItem(CR_LAYOUT_KEY, JSON.stringify(layout)); } catch (e) { /* private mode: keep it for this page only */ }
+    crState.layout = layout;
+}
+
+function crCurrentLayout() {
+    if (!crState.layout) crState.layout = crLayout();
+    return crState.layout;
+}
+
+// Click on a header: ascending -> descending -> unsorted.
+function crSortBy(key) {
+    if (!CR_COLUMN_VIEW[key]?.sort) return;
+    const layout = crCurrentLayout();
+    const current = layout.sort && layout.sort.key === key ? layout.sort.dir : '';
+    const dir = current === '' ? 'asc' : current === 'asc' ? 'desc' : '';
+    crSaveLayout({ ...layout, sort: dir ? { key, dir } : null });
+    crRenderTable();
+}
+
+function crMoveColumn(fromKey, toKey) {
+    if (!fromKey || fromKey === toKey) return;
+    const layout = crCurrentLayout();
+    const order = layout.order.filter(key => key !== fromKey);
+    order.splice(order.indexOf(toKey), 0, fromKey);
+    crSaveLayout({ ...layout, order });
+    crRenderHead(true);
+    crRenderTable();
+}
+
+function crResetColumns() {
+    crSaveLayout({ order: CR_COLUMNS.map(([key]) => key), sort: null });
+    crRenderHead(true);
+    crRenderTable();
+}
+
+function crSortRows(rows) {
+    const sort = crCurrentLayout().sort;
+    if (!sort) return rows;
+    const value = CR_COLUMN_VIEW[sort.key].sort;
+    const sign = sort.dir === 'desc' ? -1 : 1;
+    const empty = v => v === null || v === undefined || v === '';
+    return rows.slice().sort((a, b) => {
+        const x = value(a), y = value(b);
+        if (empty(x) || empty(y)) return empty(x) - empty(y);  // empty values always at the bottom
+        const result = typeof x === 'number' && typeof y === 'number' ? x - y : crText(x).localeCompare(crText(y), 'ru', { numeric: true });
+        return result * sign;
+    });
+}
+
+function crRenderHead(force = false) {
+    const head = document.getElementById('crHeadRow');
+    if (!head) return;
+    const layout = crCurrentLayout();
+    head.innerHTML = layout.order.map(key => {
+        const view = CR_COLUMN_VIEW[key];
+        const sorted = layout.sort && layout.sort.key === key ? layout.sort.dir : '';
+        return `<th class="${view.cls === 'cr-num' ? 'cr-num' : ''} cr-th ${view.sort ? 'cr-th--sortable' : ''}" draggable="true" data-col="${key}"
+            title="${view.sort ? 'Щелчок — сортировка по возрастанию / убыванию. ' : ''}Перетащи заголовок, чтобы переставить колонку."
+            onclick="crSortBy('${key}')">${view.title}${sorted ? `<span class="cr-sort-mark">${sorted === 'asc' ? '↑' : '↓'}</span>` : ''}</th>`;
+    }).join('');
+    head.querySelectorAll('th').forEach(th => {
+        th.addEventListener('dragstart', event => { event.dataTransfer.setData('text/plain', th.dataset.col); th.classList.add('cr-th--dragging'); });
+        th.addEventListener('dragend', () => th.classList.remove('cr-th--dragging'));
+        th.addEventListener('dragover', event => { event.preventDefault(); th.classList.add('cr-th--drop'); });
+        th.addEventListener('dragleave', () => th.classList.remove('cr-th--drop'));
+        th.addEventListener('drop', event => { event.preventDefault(); th.classList.remove('cr-th--drop'); crMoveColumn(event.dataTransfer.getData('text/plain'), th.dataset.col); });
+    });
+    if (force) {
+        const filterRow = document.getElementById('crFilterRow');
+        if (filterRow) delete filterRow.dataset.ready;
+    }
+}
+
 // Columns whose filter suggests the values already present in the registry.
 const CR_FILTER_SUGGEST = ['status', 'doc_type_name', 'organizations', 'responsible', 'initiator', 'original_status'];
 
@@ -331,7 +444,8 @@ function crRenderFilterRow() {
     const row = document.getElementById('crFilterRow');
     if (!row || row.dataset.ready) return;
     row.dataset.ready = '1';
-    row.innerHTML = CR_COLUMNS.map(([key, getter]) => getter
+    const getters = Object.fromEntries(CR_COLUMNS);
+    row.innerHTML = crCurrentLayout().order.map(key => [key, getters[key]]).map(([key, getter]) => getter
         ? `<th><input class="cr-col-filter" placeholder="фильтр" ${CR_FILTER_SUGGEST.includes(key) ? `list="crFilterList_${key}"` : ''} value="${crEsc(crState.columnFilters[key] || '')}" oninput="crSetColumnFilter('${key}', this.value)"></th>`
         : '<th></th>').join('') + CR_FILTER_SUGGEST.map(key => `<datalist id="crFilterList_${key}"></datalist>`).join('');
 }
@@ -351,38 +465,19 @@ function crFillFilterSuggestions() {
 }
 
 function crRenderTable() {
+    crRenderHead();
     crRenderFilterRow();
     crFillFilterSuggestions();
     const body = document.getElementById('crTableBody');
     if (!body) return;
-    const rows = crVisibleContracts();
+    const rows = crSortRows(crVisibleContracts());
+    const order = crCurrentLayout().order;
     if (!rows.length) {
         body.innerHTML = `<tr><td colspan="${CR_COLUMNS.length}" class="cr-empty">${crState.contracts.length ? 'Ничего не найдено по фильтрам.' : 'Договоров нет. Нажми «+ Добавить договор», чтобы создать первый.'}</td></tr>`;
     } else {
         body.innerHTML = rows.map((contract, index) => `
             <tr data-id="${contract.id}" class="${crRowClass(contract)} ${contract.id === crState.selectedId ? 'cr-row--selected' : ''}" onclick="crSelectRow(${contract.id})" ondblclick="crOpenView(${contract.id})">
-                <td>${index + 1}</td>
-                <td><strong>${crEsc(contract.number)}</strong></td>
-                <td>${contract.seq_no || ''}</td>
-                <td>${crEsc(contract.extra_number)}</td>
-                <td>${crEsc(contract.incoming_number)}</td>
-                <td>${crEsc(contract.gov_reg_number)}</td>
-                <td><input type="checkbox" ${crState.checked.has(contract.id) ? 'checked' : ''} onclick="event.stopPropagation(); crToggleCheck(${contract.id}, this.checked)"></td>
-                <td><span class="cr-pill cr-pill--${crEsc(contract.status)}">${CR_STATUSES[contract.status] || ''}</span></td>
-                <td class="cr-wrap">${crEsc(contract.doc_type_name)}</td>
-                <td class="cr-wrap">${crOwnParties(contract, true).map(p => crEsc(p.name)).join('<br>')}</td>
-                <td class="cr-wrap">${crOwnParties(contract, false).map(p => crEsc(p.name)).join('<br>')}</td>
-                <td>${crDate(contract.created_date)}</td>
-                <td>${crDate(contract.concluded_date)}</td>
-                <td>${contract.indefinite ? 'бессрочный' : crDate(contract.end_date)}</td>
-                <td class="cr-num">${crMoney(contract.amount)}</td>
-                <td>${contract.vat_enabled ? '✓' : ''}</td>
-                <td class="cr-num">${contract.vat_enabled ? Number(contract.vat_rate || 0) : ''}</td>
-                <td class="cr-num">${crMoney(contract.vat_enabled ? contract.vat_amount : 0)}</td>
-                <td class="cr-num">${crMoney(contract.amount_without_vat)}</td>
-                <td class="cr-wrap">${crEsc(contract.responsible)}</td>
-                <td class="cr-wrap">${crEsc(contract.initiator)}</td>
-                <td class="cr-wrap">${crEsc(contract.original_status)}</td>
+                ${order.map(key => `<td class="${CR_COLUMN_VIEW[key].cls}">${CR_COLUMN_VIEW[key].cell(contract, index)}</td>`).join('')}
             </tr>`).join('');
     }
     const sum = key => rows.reduce((acc, item) => acc + Number(key === 'vat_amount' && !item.vat_enabled ? 0 : item[key] || 0), 0);
@@ -2119,7 +2214,7 @@ if (/^#cr=\d+$/.test(location.hash || '')) {
 }
 
 Object.assign(window, {
-    renderContractRegistry, renderCounterparties, crSelectFolder, crSetPeriod, crScheduleSearch, crSelectRow, crToggleCheck,
+    renderContractRegistry, renderCounterparties, crSelectFolder, crSetPeriod, crScheduleSearch, crSelectRow, crToggleCheck, crSortBy, crResetColumns,
     crOpenSelected, crEditSelected, crOpenView, crViewFromCard, crOpenInNewTab, crCopySelected, crDeleteSelected, crBulkStatus, crExport, crToggleExportMenu, crAddFolder,
     crRenameFolder, crDeleteFolder, crOpenDocTypes, crOpenCreate, crOpenCard, crSwitchSection, crSwitchMainTab, crAddParty,
     crUpdateParty, crDeleteParty, crExportParties, crPrintEnvelope, crAddApproval, crDecide, crDeleteApproval, crOpenApprovalsReport,

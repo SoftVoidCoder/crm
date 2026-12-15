@@ -338,3 +338,12 @@ html body .toast-container { z-index: 9600 !important; }
 .cr-item-box-title { font-weight: 700; margin-bottom: 6px; }
 .cr-steps { margin: 0 0 10px 18px; padding: 0; font-size: 13px; color: var(--secondary); }
 .cr-callout { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 12px 14px; margin-bottom: 14px; border-radius: 10px; background: var(--primary-soft); border: 1px solid var(--primary); font-size: 13.5px; }
+
+/* Registry headers: click to sort, drag to reorder */
+.cr-th { cursor: pointer; user-select: none; white-space: nowrap; }
+.cr-th:not(.cr-th--sortable) { cursor: grab; }
+.cr-th--sortable:hover { color: var(--primary); }
+.cr-sort-mark { margin-left: 4px; color: var(--primary); font-weight: 700; }
+.cr-th--dragging { opacity: .45; }
+.cr-th--drop { box-shadow: inset 3px 0 0 var(--primary); }
+.cr-hint .cr-link { border: 0; background: none; padding: 0; color: var(--primary); cursor: pointer; text-decoration: underline; font: inherit; }
