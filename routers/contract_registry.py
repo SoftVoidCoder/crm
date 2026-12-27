@@ -1252,18 +1252,21 @@ def delete_approval(approval_id: int, request: Request):
 
 
 @router.get("/api/cr/approvals/report")
-def approvals_report(request: Request, date_from: str = "", date_to: str = "", approver_email: str = ""):
-    """Decisions made by one approver (or everyone, for the director) within a date range, with comments."""
+def approvals_report(request: Request, date_from: str = "", date_to: str = "", approver_email: str = "", pending: int = 0):
+    """Decisions made by one approver (or everyone, for the director) within a date range, with comments.
+    pending=1: contracts still waiting for the approver's decision, oldest deadline first, dates ignored."""
     actor = require_approved_user(request)
     if not actor:
         return {"error": "forbidden"}
     email = _text(approver_email, 200).lower()
     if actor.get("role") != DIRECTOR_ROLE:
         email = _text(actor.get("email")).lower()
-    where, params = ["a.status <> 'pending'", "a.decided_at > 0", "k.is_deleted=0"], []
+    where, params = (["a.status = 'pending'"] if pending else ["a.status <> 'pending'", "a.decided_at > 0"]) + ["k.is_deleted=0"], []
     if email:
         where.append("LOWER(a.approver_email)=?")
         params.append(email)
+    if pending:
+        date_from = date_to = ""
     if _date(date_from):
         where.append("a.decided_at >= ?")
         params.append(int(datetime.datetime.fromisoformat(_date(date_from)).replace(tzinfo=MSK).timestamp()))
@@ -1275,13 +1278,13 @@ def approvals_report(request: Request, date_from: str = "", date_to: str = "", a
         c = conn.cursor()
         rows = _rows(c.execute(
             f"""
-            SELECT a.id, a.contract_id, a.approver, a.approver_email, a.status, a.comment, a.decided_at,
-                   k.number, k.subject, k.amount, t.name AS doc_type_name
+            SELECT a.id, a.contract_id, a.approver, a.approver_email, a.status, a.comment, a.decided_at, a.due_date, a.created_at,
+                   k.number, k.subject, k.amount, k.initiator, k.responsible, t.name AS doc_type_name
             FROM cr_approvals a
             JOIN cr_contracts k ON k.id = a.contract_id
             LEFT JOIN cr_doc_types t ON t.id = k.doc_type_id
             WHERE {' AND '.join(where)}
-            ORDER BY a.decided_at DESC
+            ORDER BY {"CASE WHEN COALESCE(a.due_date, '') = '' THEN 1 ELSE 0 END, a.due_date, a.created_at" if pending else "a.decided_at DESC"}
             """,
             params,
         ))

@@ -653,18 +653,20 @@ function crToggleExportMenu(event) {
 
 // ---------- approvals report ----------
 
-async function crOpenApprovalsReport() {
+async function crOpenApprovalsReport(pending = false) {
     await crLoadUsers();
     const today = crToday();
+    const reportName = pending ? 'Мои согласования' : 'Отчёт по согласованиям';
     const who = crIsDirector()
         ? `<label>Согласующий<select class="cr-input" id="crRepWho">${crUserOptions(currentUser?.email, '— все согласующие —')}</select></label>`
         : '';
-    const modal = crModal('Отчёт по согласованиям', `
-        <div class="cr-report-filters">
+    const dates = pending ? '' : `
             <label>С<input class="cr-input" type="date" id="crRepFrom" value="${today}"></label>
-            <label>По<input class="cr-input" type="date" id="crRepTo" value="${today}"></label>
+            <label>По<input class="cr-input" type="date" id="crRepTo" value="${today}"></label>`;
+    const modal = crModal(reportName, `
+        <div class="cr-report-filters">${dates}
             ${who}
-            <button class="btn-primary" type="button" data-act="show">Показать</button>
+            ${pending && !who ? '' : '<button class="btn-primary" type="button" data-act="show">Показать</button>'}
         </div>
         <div class="cr-table-wrap" id="crRepResult"></div>`,
         `<button class="btn-secondary" type="button" data-act="xlsx">Excel</button>
@@ -672,43 +674,55 @@ async function crOpenApprovalsReport() {
          <button class="btn-secondary" type="button" data-act="close">Закрыть</button>`, { full: true });
     let rows = [];
     const title = () => {
-        const from = crDate(modal.querySelector('#crRepFrom').value), to = crDate(modal.querySelector('#crRepTo').value);
         const whoSelect = modal.querySelector('#crRepWho');
         const name = whoSelect ? (whoSelect.value ? whoSelect.selectedOptions[0].textContent : 'все согласующие') : (currentUser?.name || '');
+        if (pending) return `Ждут согласования: ${name}, на ${crDate(today)}`;
+        const from = crDate(modal.querySelector('#crRepFrom').value), to = crDate(modal.querySelector('#crRepTo').value);
         return `Согласования: ${name}, ${from === to ? from : `${from || '…'} — ${to || '…'}`}`;
     };
-    const tableRows = () => rows.map((r, i) => ({
+    const parties = r => ({ 'Организация': r.organizations.join('; '), 'Контрагенты': r.counterparties.join('; '), 'Сумма': Number(r.amount || 0) });
+    const tableRows = () => rows.map((r, i) => (pending ? {
+        '№': i + 1,
+        'Поступил': r.created_at ? new Date(r.created_at * 1000).toLocaleDateString('ru-RU') : '',
+        'Срок': crDate(r.due_date),
+        'Договор': r.number,
+        'Тип документа': r.doc_type_name || '',
+        ...parties(r),
+        'Предмет': r.subject || '',
+        'Инициатор': r.initiator || '',
+        'Ответственный': r.responsible || '',
+        'Согласующий': r.approver,
+    } : {
         '№': i + 1,
         'Дата решения': new Date(r.decided_at * 1000).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' }),
         'Договор': r.number,
         'Тип документа': r.doc_type_name || '',
-        'Организация': r.organizations.join('; '),
-        'Контрагенты': r.counterparties.join('; '),
-        'Сумма': Number(r.amount || 0),
+        ...parties(r),
         'Согласующий': r.approver,
         'Решение': CR_APPROVAL_LABELS[r.status] || r.status,
         'Комментарий': r.comment || '',
     }));
     const load = async () => {
-        const params = new URLSearchParams({ date_from: modal.querySelector('#crRepFrom').value, date_to: modal.querySelector('#crRepTo').value });
+        const params = new URLSearchParams(pending ? { pending: 1 } : { date_from: modal.querySelector('#crRepFrom').value, date_to: modal.querySelector('#crRepTo').value });
         const whoSelect = modal.querySelector('#crRepWho');
         if (whoSelect) params.set('approver_email', whoSelect.value);
         const res = await apiCall(`/cr/approvals/report?${params}`);
         if (crFail(res)) return customAlert(crErrorText(res, 'Не удалось построить отчёт.'));
         rows = res;
         const data = tableRows();
-        const head = ['№', 'Дата решения', 'Договор', 'Тип документа', 'Организация', 'Контрагенты', 'Сумма', 'Согласующий', 'Решение', 'Комментарий'];
+        const head = data.length ? Object.keys(data[0]) : ['Договор'];
+        const late = r => pending && r.due_date && r.due_date < today;
         modal.querySelector('#crRepResult').innerHTML = `<table class="cr-table"><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>
-            ${data.length ? data.map((r, i) => `<tr ondblclick="crOpenView(${rows[i].contract_id})">${head.map(h => `<td class="${h === 'Сумма' ? 'cr-num' : 'cr-wrap'}">${crEsc(h === 'Сумма' ? crMoney(r[h]) : r[h])}</td>`).join('')}</tr>`).join('')
-                : `<tr><td colspan="${head.length}" class="cr-empty">За эти даты решений нет.</td></tr>`}</tbody></table>
-            <p class="cr-hint">Найдено решений: ${data.length}. Двойной щелчок по строке — просмотр договора.</p>`;
+            ${data.length ? data.map((r, i) => `<tr class="${late(rows[i]) ? 'cr-row--appr-overdue' : ''}" ondblclick="crOpenView(${rows[i].contract_id})">${head.map(h => `<td class="${h === 'Сумма' ? 'cr-num' : 'cr-wrap'}">${crEsc(h === 'Сумма' ? crMoney(r[h]) : r[h])}</td>`).join('')}</tr>`).join('')
+                : `<tr><td colspan="${head.length}" class="cr-empty">${pending ? 'Договоров, ожидающих согласования, нет.' : 'За эти даты решений нет.'}</td></tr>`}</tbody></table>
+            <p class="cr-hint">${pending ? `Ждут решения: ${data.length}. Просроченные выделены.` : `Найдено решений: ${data.length}.`} Двойной щелчок по строке — просмотр договора.</p>`;
     };
-    modal.querySelector('[data-act="show"]').onclick = load;
+    modal.querySelector('[data-act="show"]')?.addEventListener('click', load);
     modal.querySelector('[data-act="close"]').onclick = () => modal.closeModal();
     modal.querySelector('[data-act="print"]').onclick = () => {
         const data = tableRows();
         const head = data.length ? Object.keys(data[0]) : [];
-        crPrintWindow('Отчёт по согласованиям', `<h1>${crEsc(title())}</h1><table><tr>${head.map(h => `<th>${crEsc(h)}</th>`).join('')}</tr>
+        crPrintWindow(reportName, `<h1>${crEsc(title())}</h1><table><tr>${head.map(h => `<th>${crEsc(h)}</th>`).join('')}</tr>
             ${data.map(r => `<tr>${head.map(h => `<td>${crEsc(r[h])}</td>`).join('')}</tr>`).join('')}</table>`, true);
     };
     modal.querySelector('[data-act="xlsx"]').onclick = () => {
